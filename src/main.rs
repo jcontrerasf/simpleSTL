@@ -3,6 +3,7 @@
 
 mod camera;
 mod csg;
+mod dialog;
 mod ground;
 mod history;
 mod i18n;
@@ -137,6 +138,21 @@ impl SceneObject {
 }
 
 const AXES: [&str; 3] = ["X", "Y", "Z"];
+
+/// Qué hacer con las rutas que devuelve el diálogo de archivos abierto (ver `dialog`).
+/// Las exportaciones guardan lo que había al pedirlas.
+enum FileAction {
+    Open,
+    ExportStl(MeshData),
+    ExportSection(SectionExport),
+}
+
+/// Secciones listas para escribir: contornos en los ejes del plano y su caja común.
+struct SectionExport {
+    sections: Vec<Vec<section::Loop2>>,
+    min: [f32; 2],
+    max: [f32; 2],
+}
 
 struct App {
     context: Context,
@@ -712,8 +728,9 @@ impl App {
 
     /// Exporta el contorno del plano de corte (o las secciones paralelas) a SVG o DXF, en
     /// mm y en los ejes del plano, con la esquina de la caja de todas las secciones en (0, 0).
-    fn export_section(&mut self) {
-        let Some(plane) = self.cut_plane() else { return };
+    /// Calcula las secciones a exportar y el nombre de archivo sugerido.
+    fn prepare_section_export(&mut self) -> Option<(String, SectionExport)> {
+        let plane = self.cut_plane()?;
         let obj = &self.objects[plane.object];
         let rotation = self.cut_pose.rotation;
         let (n, u, v) = (rotation * vec3(0.0, 0.0, 1.0), rotation * vec3(1.0, 0.0, 0.0), rotation * vec3(0.0, 1.0, 0.0));
@@ -727,17 +744,14 @@ impl App {
             .collect();
         let Some((min, max)) = section::bounds(sections.iter().flatten()) else {
             self.status = tr("El plano no atraviesa el objeto", "The plane does not cross the object").into();
-            return;
+            return None;
         };
-        let Some(mut path) = rfd::FileDialog::new()
-            .set_title(tr("Exportar sección", "Export section"))
-            .add_filter("SVG", &["svg"])
-            .add_filter("DXF", &["dxf"])
-            .set_file_name(default_name)
-            .save_file()
-        else {
-            return;
-        };
+        Some((default_name, SectionExport { sections, min, max }))
+    }
+
+    /// Escribe las secciones en `path` (SVG o DXF según la extensión; SVG si no tiene).
+    fn finish_section_export(&mut self, mut path: PathBuf, export: SectionExport) {
+        let SectionExport { sections, min, max } = export;
         let dxf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dxf"));
         if !dxf && !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
             path.as_mut_os_string().push(".svg");
@@ -926,6 +940,7 @@ fn main() {
         .build(&event_loop)
         .unwrap();
     winit_window.focus_window();
+    let mut dialogs = dialog::Dialogs::new(event_loop.create_proxy());
     let window = Window::from_winit_window(winit_window, event_loop, SurfaceSettings::default(), false).unwrap();
     let context = window.gl();
 
@@ -1182,17 +1197,13 @@ fn main() {
         }
 
         if actions.open {
-            if let Some(paths) = rfd::FileDialog::new()
-                .set_title(tr("Abrir STL", "Open STL"))
-                .add_filter("STL", &["stl", "STL"])
-                .pick_files()
-            {
-                let before = app.objects.len();
-                for path in paths {
-                    app.load(&path);
-                }
-                needs_fit |= before == 0 && !app.objects.is_empty();
-            }
+            dialogs.open(FileAction::Open, || {
+                rfd::FileDialog::new()
+                    .set_title(tr("Abrir STL", "Open STL"))
+                    .add_filter("STL", &["stl", "STL"])
+                    .pick_files()
+                    .unwrap_or_default()
+            });
         }
         if let Some(i) = actions.delete {
             let removed = app.objects.remove(i);
@@ -1209,19 +1220,17 @@ fn main() {
             app.renaming = None;
             app.array = None;
         }
-        if let Some(obj) = actions.export.and_then(|i| app.objects.get(i)) {
+        if let Some(obj) = actions.export.and_then(|i| app.objects.get(i)).filter(|_| !dialogs.is_open()) {
             let default_name = format!("{}.stl", obj.name.trim_end_matches(".stl"));
-            if let Some(path) = rfd::FileDialog::new()
-                .set_title(tr("Exportar STL", "Export STL"))
-                .add_filter("STL", &["stl"])
-                .set_file_name(default_name)
-                .save_file()
-            {
-                app.status = match obj.world_mesh().save_stl(&path) {
-                    Ok(()) => format!("{} {}", tr("Exportado", "Exported"), path.display()),
-                    Err(e) => format!("{}: {e}", tr("Error al exportar", "Export failed")),
-                };
-            }
+            dialogs.open(FileAction::ExportStl(obj.world_mesh()), move || {
+                rfd::FileDialog::new()
+                    .set_title(tr("Exportar STL", "Export STL"))
+                    .add_filter("STL", &["stl"])
+                    .set_file_name(default_name)
+                    .save_file()
+                    .into_iter()
+                    .collect()
+            });
         }
         if let Some(primitive) = actions.add_primitive {
             app.add_primitive(primitive);
@@ -1246,8 +1255,45 @@ fn main() {
                 app.apply_cut(plane);
             }
         }
-        if actions.export_section {
-            app.export_section();
+        if actions.export_section
+            && !dialogs.is_open()
+            && let Some((default_name, export)) = app.prepare_section_export()
+        {
+            dialogs.open(FileAction::ExportSection(export), move || {
+                rfd::FileDialog::new()
+                    .set_title(tr("Exportar sección", "Export section"))
+                    .add_filter("SVG", &["svg"])
+                    .add_filter("DXF", &["dxf"])
+                    .set_file_name(default_name)
+                    .save_file()
+                    .into_iter()
+                    .collect()
+            });
+        }
+        if let Some((action, paths)) = dialogs.poll() {
+            extra_frames = extra_frames.max(2);
+            match action {
+                FileAction::Open => {
+                    let before = app.objects.len();
+                    for path in &paths {
+                        app.load(path);
+                    }
+                    needs_fit |= before == 0 && !app.objects.is_empty();
+                }
+                FileAction::ExportStl(mesh) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        app.status = match mesh.save_stl(&path) {
+                            Ok(()) => format!("{} {}", tr("Exportado", "Exported"), path.display()),
+                            Err(e) => format!("{}: {e}", tr("Error al exportar", "Export failed")),
+                        };
+                    }
+                }
+                FileAction::ExportSection(export) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        app.finish_section_export(path, export);
+                    }
+                }
+            }
         }
         if app.tool != tool_before || app.selected != selected_before {
             app.on_tool_or_selection_changed();
