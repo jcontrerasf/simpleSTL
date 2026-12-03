@@ -7,7 +7,7 @@
 Visor y editor sencillo de archivos STL escrito en Rust. Permite cargar varias
 piezas, moverlas y rotarlas, cortarlas con un plano, combinarlas con operaciones
 booleanas, apoyarlas sobre una de sus caras y crear primitivas (cubo, esfera,
-cilindro, cono).
+cilindro, cono…) y texto extruido.
 
 La interfaz está inspirada en PrusaSlicer y FreeCAD: una barra superior con las
 herramientas, un cubo de navegación y un panel lateral con la lista de objetos.
@@ -22,14 +22,16 @@ herramientas, un cubo de navegación y un panel lateral con la lista de objetos.
 - **Deshacer y rehacer** cualquier cambio (Ctrl+Z / Ctrl+Y).
 - **Objetos**: abrir varios STL, mostrar u ocultar, cambiar el color, renombrar,
   clonar (también en matriz de columnas × filas), exportar a STL y eliminar.
-- **Selección** con un clic en la vista 3D.
+- **Selección** con un clic en la vista 3D o en la lista; Ctrl/Shift+clic selecciona
+  varios objetos y Ctrl+A todos.
 - **Herramientas** (una activa a la vez):
   - **Mover**, **Rotar** y **Escalar** con un manipulador por eje. Escalar también
     admite porcentaje o medida objetivo, con o sin escala uniforme.
   - **Corte** con un plano que se desplaza e inclina gráficamente. Las dos mitades
     quedan cerradas. La sección se puede exportar en SVG o DXF, también como varias
     capas paralelas.
-  - **Booleana**: unión, resta e intersección entre dos objetos.
+  - **Booleana**: unión, resta e intersección de dos o más objetos de una pasada,
+    con vista previa del resultado al pasar el ratón por cada operación.
   - **Apoyar en cara**: resalta las caras planas estables. Al hacer clic en una, la
     pieza queda apoyada en el suelo y alineada con los ejes.
   - **Medir**: distancia a lo largo de un eje, con snap a centros de agujeros,
@@ -38,11 +40,22 @@ herramientas, un cubo de navegación y un panel lateral con la lista de objetos.
     plano de corte al moverlos.
 - **Primitivas** paramétricas (cubo, esfera, cilindro, cono, tubo y caja redondeada)
   cuyas dimensiones se pueden editar después de crearlas.
+- **Texto extruido** con cualquier fuente del sistema o un `.ttf`/`.otf` descargado,
+  para imprimirlo o grabarlo en otra pieza con una resta.
 - **Interfaz en español o inglés**, según el idioma del sistema o elegida en el menú ☰.
 - **Diagnóstico y reparación de mallas**: indica si la malla es cerrada (condición
   necesaria para cortes y booleanas) o tiene normales invertidas. *Reparar malla*
   suelda vértices, quita triángulos duplicados, orienta las caras, cierra agujeros y
   fusiona en un solo sólido las piezas que se tocan o se superponen.
+
+## Instalar
+
+En [Releases](https://github.com/jcontrerasf/simpleSTL/releases) hay un `.deb` (Debian,
+Ubuntu y derivadas), un AppImage para cualquier Linux y un `.exe` para Windows:
+
+```sh
+sudo apt install ./simpleSTL-amd64.deb
+```
 
 ## Requisitos
 
@@ -89,12 +102,13 @@ con **Abrir STL…**.
 | Desplazar | Arrastrar con el botón derecho o central |
 | Zoom | Rueda |
 | Seleccionar / deseleccionar | Clic sobre un objeto / en el vacío |
+| Agregar o quitar de la selección | Ctrl+clic o Shift+clic |
 | Mover, Rotar, Corte, Booleana, Apoyar en cara | M, R, C, B, F |
 | Cerrar la herramienta | Esc |
 | Deshacer / rehacer | Ctrl+Z / Ctrl+Y (o Ctrl+Shift+Z) |
 | Alternar perspectiva / ortogonal | O |
 | Clonar | Ctrl+D |
-| Eliminar el objeto seleccionado | Supr |
+| Eliminar los objetos seleccionados | Supr |
 | Pasos fijos al arrastrar el manipulador | Mantener Ctrl |
 
 La guía completa está en [docs/guia-de-uso.md](docs/guia-de-uso.md).
@@ -126,6 +140,7 @@ mallas.
 | [transform-gizmo-egui](https://crates.io/crates/transform-gizmo-egui) 0.9 | Manipulador 3D |
 | [stl_io](https://crates.io/crates/stl_io) 0.11 | Lectura y escritura de STL |
 | [rfd](https://crates.io/crates/rfd) 0.17 | Diálogos de archivo |
+| [fontdb](https://crates.io/crates/fontdb) 0.24 y [ttf-parser](https://crates.io/crates/ttf-parser) 0.25 | Fuentes del sistema y contornos de las letras |
 
 Fuentes incrustadas (ver [`assets/fonts`](assets/fonts/README-es.md)): [Inter](https://rsms.me/inter)
 (OFL) y los íconos [Phosphor](https://phosphoricons.com) (MIT).

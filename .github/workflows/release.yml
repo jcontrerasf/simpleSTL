@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   linux:
-    name: AppImage (Linux)
+    name: AppImage y .deb (Linux)
     # Compilar en la Ubuntu más antigua disponible: el AppImage resultante
     # funciona en distros con glibc igual o más nueva.
     runs-on: ubuntu-22.04
@@ -51,10 +51,20 @@ jobs:
             --icon-file packaging/simplestl.svg \
             --output appimage
 
+      # Compilado en la misma Ubuntu antigua, el .deb pide versiones mínimas de libc6 y
+      # libstdc++6 que cumplen las distros actuales.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb
+      - name: Package .deb
+        run: cargo deb --no-build --output simpleSTL-amd64.deb
+
       - uses: actions/upload-artifact@v4
         with:
           name: simpleSTL-linux
-          path: simpleSTL-x86_64.AppImage
+          path: |
+            simpleSTL-x86_64.AppImage
+            simpleSTL-amd64.deb
 
   windows:
     name: .exe (Windows)
@@ -100,4 +110,5 @@ jobs:
         with:
           files: |
             simpleSTL-x86_64.AppImage
+            simpleSTL-amd64.deb
             simpleSTL.exe

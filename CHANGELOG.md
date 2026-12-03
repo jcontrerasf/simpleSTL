@@ -8,6 +8,7 @@
   del sistema o con un archivo `.ttf`/`.otf` descargado (*Cargar fuente…*). Se editan el
   contenido (varias líneas), la fuente y su estilo, la altura de las mayúsculas, la
   profundidad y la alineación. Se puede restar a otra pieza para grabarlo.
+- **Paquete .deb** para Debian, Ubuntu y derivadas, además del AppImage y el `.exe`.
 - **Selección múltiple:** Ctrl/Shift+clic en el visor o en la lista agrega o quita
   objetos; Ctrl+A selecciona todos; Supr elimina todos los seleccionados.
 
