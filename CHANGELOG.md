@@ -1,6 +1,6 @@
 # Cambios
 
-## [Sin publicar]
+## [0.4.0] - 2026-12-02
 
 ### Nuevo
 
