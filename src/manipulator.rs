@@ -93,6 +93,8 @@ impl GizmoSetup {
 pub struct Click {
     /// Posición en las coordenadas físicas de three-d (origen abajo a la izquierda).
     pub position: three_d::PhysicalPoint,
+    /// Ctrl o Shift estaban presionados al hacer clic (agregar o quitar de la selección).
+    pub extend: bool,
 }
 
 pub struct Manipulator {
@@ -106,6 +108,7 @@ pub struct Manipulator {
     /// El arrastre en curso empezó sobre el gizmo: la cámara no debe recibirlo.
     dragging_gizmo: bool,
     press_position: Option<three_d::PhysicalPoint>,
+    press_extend: bool,
     moved_since_press: f32,
 }
 
@@ -120,6 +123,7 @@ impl Manipulator {
             snapping: false,
             dragging_gizmo: false,
             press_position: None,
+            press_extend: false,
             moved_since_press: 0.0,
         }
     }
@@ -137,8 +141,9 @@ impl Manipulator {
                     self.cursor = to_points(position);
                     self.moved_since_press += delta.0.abs() + delta.1.abs();
                 }
-                Event::MousePress { button: MouseButton::Left, position, .. } => {
+                Event::MousePress { button: MouseButton::Left, position, modifiers, .. } => {
                     self.cursor = to_points(position);
+                    self.press_extend = modifiers.ctrl || modifiers.shift;
                     self.left_down = true;
                     self.pressed = true;
                     self.press_position = Some(position);
@@ -226,7 +231,7 @@ impl Manipulator {
         if self.released {
             // Tolerancia de unos píxeles para no confundir un clic con una órbita corta.
             if !self.dragging_gizmo && self.moved_since_press < 4.0 {
-                click = self.press_position.map(|position| Click { position });
+                click = self.press_position.map(|position| Click { position, extend: self.press_extend });
             }
             self.press_position = None;
         }

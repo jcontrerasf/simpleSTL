@@ -91,7 +91,11 @@ pub fn tools(ui: &mut egui::Ui, has_selection: bool, active: &mut Option<Tool>) 
         }
         let selected = *active == Some(tool);
         let enabled = has_selection || !tool.needs_object();
-        let response = theme::toggle(ui, enabled, selected, tool.icon(), &format!("{} ({})", tool.label(), tool.shortcut()))
+        let mut help = format!("{} ({})", tool.label(), tool.shortcut());
+        if tool == Tool::Boolean {
+            help += tr(": clic para elegir objetos a combinar", ": click to pick objects to combine");
+        }
+        let response = theme::toggle(ui, enabled, selected, tool.icon(), &help)
             .on_disabled_hover_text(format!("{} · {}", tool.label(), tr("Selecciona un objeto", "Select an object")));
         if response.clicked() {
             *active = if selected { None } else { Some(tool) };

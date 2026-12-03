@@ -8,6 +8,16 @@
   del sistema o con un archivo `.ttf`/`.otf` descargado (*Cargar fuente…*). Se editan el
   contenido (varias líneas), la fuente y su estilo, la altura de las mayúsculas, la
   profundidad y la alineación. Se puede restar a otra pieza para grabarlo.
+- **Selección múltiple:** Ctrl/Shift+clic en el visor o en la lista agrega o quita
+  objetos; Ctrl+A selecciona todos; Supr elimina todos los seleccionados.
+
+### Cambios
+
+- **Booleanas más simples:** en vez de elegir A y B en listas, se seleccionan los
+  objetos y aparece la sección *Combinar* con *Unir*, *Restar* (la base menos los demás)
+  e *Intersecar*, para cualquier cantidad de objetos de una pasada. Al pasar el ratón
+  por una operación se ve el resultado antes de aplicarla. Con la herramienta Booleana
+  (B) activa, un clic simple agrega o quita objetos.
 
 ## [0.3.0] - 2026-10-27
 

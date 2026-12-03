@@ -16,8 +16,6 @@ pub enum BooleanOp {
 }
 
 impl BooleanOp {
-    pub const ALL: [BooleanOp; 3] = [BooleanOp::Union, BooleanOp::Difference, BooleanOp::Intersection];
-
     pub fn label(self) -> &'static str {
         match self {
             BooleanOp::Union => tr("Unión", "Union"),
@@ -59,14 +57,17 @@ fn from_manifold(manifold: &Manifold) -> Option<MeshData> {
     Some(MeshData { vertices, triangles })
 }
 
-/// Devuelve `Ok(None)` si el resultado es vacío (p. ej. intersección de objetos disjuntos).
-pub fn boolean(a: &MeshData, b: &MeshData, op: BooleanOp) -> Result<Option<MeshData>, String> {
+/// Booleana de varias mallas de una pasada: unión o intersección de todas, o la primera
+/// menos todas las demás. Devuelve `Ok(None)` si el resultado es vacío (p. ej.
+/// intersección de objetos disjuntos).
+pub fn boolean_many(meshes: &[MeshData], op: BooleanOp) -> Result<Option<MeshData>, String> {
     let op = match op {
         BooleanOp::Union => OpType::Add,
         BooleanOp::Difference => OpType::Subtract,
         BooleanOp::Intersection => OpType::Intersect,
     };
-    let result = to_manifold(a)?.boolean(&to_manifold(b)?, op);
+    let manifolds = meshes.iter().map(to_manifold).collect::<Result<Vec<_>, _>>()?;
+    let result = Manifold::batch_boolean(&manifolds, op);
     result.status().map_err(|e| format!("{}: {e}", tr("falló la operación", "the operation failed")))?;
     Ok(from_manifold(&result))
 }
@@ -179,7 +180,7 @@ mod tests {
     #[test]
     fn boolean_volumes_are_consistent() {
         let (a, b) = (cube(), sphere());
-        let volume = |op| boolean(&a, &b, op).unwrap().unwrap().volume().abs();
+        let volume = |op| boolean_many(&[a.clone(), b.clone()], op).unwrap().unwrap().volume().abs();
         let (union, difference, intersection) =
             (volume(BooleanOp::Union), volume(BooleanOp::Difference), volume(BooleanOp::Intersection));
 
@@ -188,6 +189,32 @@ mod tests {
         assert!((difference + intersection - va).abs() < 1.0);
         assert!((union - (va + vb - intersection)).abs() < 1.0);
         assert!(intersection > 0.0 && intersection < vb);
+    }
+
+    /// Cubo de lado 10 con la esquina mínima en (x, 0, 0).
+    fn cube_at(x: f32) -> MeshData {
+        let mut mesh = super::cube(10.0, 10.0, 10.0).unwrap();
+        for v in &mut mesh.vertices {
+            v[0] += x + 5.0;
+            v[1] += 5.0;
+            v[2] += 5.0;
+        }
+        mesh
+    }
+
+    #[test]
+    fn many_objects_in_one_pass() {
+        // Tres cubos en fila, corridos 3 en X: x de 0 a 10, de 3 a 13 y de 6 a 16.
+        let cubes = [cube_at(0.0), cube_at(3.0), cube_at(6.0)];
+        let volume = |meshes: &[MeshData], op| boolean_many(meshes, op).unwrap().map(|m| m.volume().abs());
+        // Unión: de x = 0 a 16.
+        assert!((volume(&cubes, BooleanOp::Union).unwrap() - 1600.0).abs() < 1e-2);
+        // El primero menos los otros dos: de x = 0 a 3.
+        assert!((volume(&cubes, BooleanOp::Difference).unwrap() - 300.0).abs() < 1e-2);
+        // Intersección de los tres: de x = 6 a 10.
+        assert!((volume(&cubes, BooleanOp::Intersection).unwrap() - 400.0).abs() < 1e-2);
+        // Disjuntos: vacío.
+        assert_eq!(volume(&[cube_at(0.0), cube_at(20.0)], BooleanOp::Intersection), None);
     }
 
     #[test]

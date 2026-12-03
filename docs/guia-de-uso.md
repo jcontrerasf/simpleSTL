@@ -66,7 +66,8 @@ Cada fila de la lista tiene:
 - **Ojo**: muestra u oculta el objeto. Tachado significa oculto.
 - **Color**: clic para cambiarlo.
 - **Nombre**: un clic lo selecciona y un doble clic lo renombra. Enter o hacer clic
-  afuera confirma y Esc cancela.
+  afuera confirma y Esc cancela. **Ctrl+clic** o **Shift+clic** lo agrega a la
+  selección o lo quita (ver [Booleana](#booleana-b)).
 - **⋯** (o clic derecho sobre el nombre): *Renombrar*, *Clonar*, *Clonar en matriz…*,
   *Exportar STL…* y *Eliminar* (también con la tecla **Supr** sobre el objeto
   seleccionado).
@@ -241,10 +242,24 @@ origen, así que calzan al superponerlos.
 
 ### Booleana (B)
 
-- **A** parte como el objeto seleccionado y **B** como otro objeto; ambos se pueden cambiar en las listas.
-- Las operaciones son *Unión*, *Resta A − B* e *Intersección*.
-- *Aplicar* crea el resultado y oculta A y B. El botón se desactiva si A y B son el
-  mismo objeto o alguna malla no es cerrada; el motivo aparece al pasar el ratón.
+Las booleanas combinan **dos o más objetos de una pasada**:
+
+1. Selecciona los objetos con **Ctrl+clic** o **Shift+clic**, en el visor o en la lista
+   (**Ctrl+A** selecciona todos los visibles). Con la herramienta Booleana (B) activa
+   basta un clic simple para agregar o quitar uno. Los seleccionados se ven más claros.
+2. Con dos o más seleccionados aparece la sección **Combinar** en el panel. El primero
+   que elegiste es la **base**; un clic en otro nombre lo hace base y la × lo quita de
+   la selección.
+3. Pasa el ratón por una operación para **ver el resultado** en el visor antes de
+   aplicarla, y haz clic para aplicarla:
+   - **Unir**: todos los objetos en un solo sólido;
+   - **Restar**: la base menos todos los demás (p. ej. un texto grabado en una placa);
+   - **Intersecar**: solo el volumen común a todos.
+
+El resultado queda seleccionado, con el color de la base, y los originales quedan
+ocultos (el ojo los vuelve a mostrar). Si alguna malla no es cerrada, los botones se
+desactivan y se indica cuál reparar. Esc con varios objetos seleccionados deja solo la
+base.
 
 ### Apoyar en cara (F)
 
@@ -315,11 +330,13 @@ completo, del manipulador o de un valor, cuenta como un solo paso. Se guardan lo
 | M / R / S / C / B / F | Mover / Rotar / Escalar / Corte / Booleana / Apoyar en cara |
 | L / G | Medir / Regla |
 | X / Y / Z | Con Medir o Regla: fijar o liberar el eje |
-| Esc | Descartar el punto pendiente de Medir o Regla; si no lo hay, cerrar la herramienta |
+| Esc | Descartar el punto pendiente de Medir o Regla; con varios seleccionados, dejar solo la base; si no, cerrar la herramienta |
+| Ctrl/Shift+clic | Agregar o quitar un objeto de la selección |
+| Ctrl+A | Seleccionar todos los objetos visibles |
 | Ctrl+Z / Ctrl+Y | Deshacer / rehacer (también Ctrl+Shift+Z) |
 | O | Alternar perspectiva / ortogonal |
 | Ctrl+D | Clonar el objeto seleccionado |
-| Supr | Eliminar el objeto seleccionado |
+| Supr | Eliminar los objetos seleccionados |
 | Ctrl (al arrastrar) | Pasos de 1 unidad o 15° |
 
 Los atajos no se activan mientras se escribe en un campo de texto.

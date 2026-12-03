@@ -52,6 +52,21 @@ El render usa sombreado plano: `MeshData::to_cpu_mesh` duplica los vértices por
 triángulo para que cada uno tenga la normal de su cara. `MeshData` conserva los
 vértices compartidos, que Manifold necesita para reconocer una malla cerrada.
 
+## Selección
+
+`App::selected` es el objeto activo, la **base**: el gizmo, las herramientas y el panel
+de propiedades actúan sobre él. `App::also` guarda los demás seleccionados (Ctrl/Shift+
+clic) en el orden en que se eligieron; `selection()` devuelve la base primero. Ambos se
+guardan en `SceneState`, así que deshacer restaura la selección, pero seleccionar no crea
+un paso de historial. Toda selección nueva pasa por `select_only`, que vacía `also`.
+
+Las booleanas trabajan sobre la selección completa con `csg::boolean_many` (una sola
+llamada a Manifold para N objetos; Restar es la base menos el resto). Al pasar el ratón
+por un botón, `request_preview` calcula el resultado en otro hilo y despierta el loop con
+un `EventLoopProxy`, igual que `dialog.rs`; `update_previews` lo recoge y crea su modelo.
+La vista previa se identifica por la operación y los operandos (índice, puntero de la
+malla y pose): si algo cambia, se descarta. Aplicar reutiliza el resultado ya calculado.
+
 ## Un cuadro
 
 `window.render_loop` en `main.rs`, en orden:

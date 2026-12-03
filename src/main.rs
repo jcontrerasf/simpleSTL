@@ -24,7 +24,8 @@ mod viewcube;
 use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
 use three_d::egui;
 use three_d::*;
@@ -136,6 +137,55 @@ impl SceneObject {
         self.color = color;
         self.model.material.albedo = Srgba::new_opaque(color[0], color[1], color[2]);
     }
+
+    /// Aclara un poco los objetos seleccionados (sin cambiar su tono).
+    fn set_highlight(&mut self, on: bool) {
+        self.model.material.emissive = if on { HIGHLIGHT } else { Srgba::BLACK };
+    }
+}
+
+const HIGHLIGHT: Srgba = Srgba::new_opaque(48, 48, 48);
+
+/// Índice de un objeto después de quitar el objeto `removed` de la lista: los posteriores
+/// se corren en uno; `None` si era el quitado.
+fn shift_after_remove(index: usize, removed: usize) -> Option<usize> {
+    match index.cmp(&removed) {
+        std::cmp::Ordering::Less => Some(index),
+        std::cmp::Ordering::Equal => None,
+        std::cmp::Ordering::Greater => Some(index - 1),
+    }
+}
+
+/// Nombre del resultado de una booleana: «A − B − C», o «A − 4 objetos» si son muchos.
+fn combined_name(names: &[&str], op: BooleanOp) -> String {
+    let symbol = op.symbol();
+    match names {
+        [first, rest @ ..] if rest.len() > 2 => {
+            format!("{first} {symbol} {} {}", rest.len(), tr("objetos", "objects"))
+        }
+        _ => names.join(&format!(" {symbol} ")),
+    }
+}
+
+/// Qué operandos tenía una booleana: con la operación, es la clave de su vista previa.
+#[derive(Clone, PartialEq)]
+struct Operands(Vec<(usize, *const MeshData, Pose)>);
+
+/// Resultado de una booleana de la selección (calculado en otro hilo) y su tiempo.
+type BooleanResult = (Result<Option<MeshData>, String>, Duration);
+
+enum PreviewState {
+    Computing(Receiver<BooleanResult>),
+    /// `model` es el resultado listo para dibujar en lugar de los operandos (`None` si es
+    /// vacío o falló).
+    Done { result: BooleanResult, model: Option<Box<Gm<Mesh, PhysicalMaterial>>> },
+}
+
+/// Vista previa de una booleana sobre la selección, al pasar el ratón por su botón.
+struct BooleanPreview {
+    op: BooleanOp,
+    operands: Operands,
+    state: PreviewState,
 }
 
 const AXES: [&str; 3] = ["X", "Y", "Z"];
@@ -161,10 +211,14 @@ struct App {
     context: Context,
     objects: Vec<SceneObject>,
     selected: Option<usize>,
+    /// Los demás objetos seleccionados (Ctrl/Shift+clic), en el orden en que se eligieron.
+    /// `selected` es la base: las herramientas actúan sobre ella y Restar le quita los demás.
+    also: Vec<usize>,
     status: String,
-    bool_a: usize,
-    bool_b: usize,
-    bool_op: BooleanOp,
+    /// Vistas previas de las booleanas de la selección actual (a lo más una por operación).
+    previews: Vec<BooleanPreview>,
+    /// Despierta el loop cuando termina el cálculo de una vista previa.
+    proxy: winit::event_loop::EventLoopProxy<()>,
     /// Herramienta activa de la barra superior (solo con un objeto seleccionado).
     tool: Option<Tool>,
     /// Plano de corte: `translation` es un punto del plano y `rotation * Z` su normal.
@@ -283,6 +337,7 @@ struct SceneState {
     objects: Vec<ObjectState>,
     /// Se restaura al deshacer, pero seleccionar por sí solo no crea un paso de historial.
     selected: Option<usize>,
+    also: Vec<usize>,
 }
 
 impl SceneState {
@@ -332,7 +387,7 @@ impl App {
     fn add_object(&mut self, name: String, mesh: MeshData) {
         let color = self.next_color();
         self.objects.push(SceneObject::new(&self.context, name, mesh, color));
-        self.selected = Some(self.objects.len() - 1);
+        self.select_only(Some(self.objects.len() - 1));
     }
 
     /// Agrega una primitiva apoyada en z = 0, a la derecha de lo que ya hay en la escena.
@@ -360,7 +415,7 @@ impl App {
             Lang::En => format!("Added {}", obj.name),
         };
         self.objects.push(obj);
-        self.selected = Some(self.objects.len() - 1);
+        self.select_only(Some(self.objects.len() - 1));
     }
 
     /// Cambia los parámetros de una primitiva manteniendo su base a la misma altura.
@@ -415,7 +470,7 @@ impl App {
             Lang::Es => format!("Clonado como {}", self.objects[copy].name),
             Lang::En => format!("Cloned as {}", self.objects[copy].name),
         };
-        self.selected = Some(copy);
+        self.select_only(Some(copy));
     }
 
     /// Crea las copias de "Clonar en matriz" y cierra su sección.
@@ -432,7 +487,7 @@ impl App {
             Lang::Es => format!("Creadas {n} copias de {}", self.objects[params.object].name),
             Lang::En => format!("Created {n} copies of {}", self.objects[params.object].name),
         };
-        self.selected = Some(params.object);
+        self.select_only(Some(params.object));
     }
 
     /// Cambia la escala del objeto manteniendo su base a la misma altura.
@@ -537,17 +592,10 @@ impl App {
             self.facets = None;
             return;
         };
-        match self.tool {
-            Some(Tool::Cut) => {
-                // Plano horizontal por el centro del objeto.
-                let (min, max) = self.objects[selected].world_bbox;
-                self.cut_pose = Pose::at((min + max) * 0.5);
-            }
-            Some(Tool::Boolean) => {
-                self.bool_a = selected;
-                self.bool_b = (0..self.objects.len()).find(|&i| i != selected).unwrap_or(selected);
-            }
-            _ => {}
+        if self.tool == Some(Tool::Cut) {
+            // Plano horizontal por el centro del objeto.
+            let (min, max) = self.objects[selected].world_bbox;
+            self.cut_pose = Pose::at((min + max) * 0.5);
         }
         self.facets = None;
     }
@@ -578,6 +626,11 @@ impl App {
         }
         if self.tool == Some(Tool::Measure) && self.measurement.a.is_some() && self.measurement.b.is_none() {
             self.measurement = Measurement::default();
+            return;
+        }
+        // Con varios seleccionados, primero se vuelve a solo la base.
+        if !self.also.is_empty() {
+            self.also.clear();
             return;
         }
         self.tool = None;
@@ -675,23 +728,195 @@ impl App {
         };
     }
 
-    fn apply_boolean(&mut self) {
-        let (Some(a), Some(b)) = (self.objects.get(self.bool_a), self.objects.get(self.bool_b)) else {
-            return;
+    /// Selecciona solo `object` (o nada).
+    fn select_only(&mut self, object: Option<usize>) {
+        self.selected = object;
+        self.also.clear();
+    }
+
+    /// Agrega el objeto a la selección, o lo quita si ya estaba. Si se quita la base, el
+    /// siguiente elegido pasa a serlo.
+    fn toggle_selected(&mut self, object: usize) {
+        if self.selected == Some(object) {
+            self.selected = (!self.also.is_empty()).then(|| self.also.remove(0));
+        } else if let Some(k) = self.also.iter().position(|&i| i == object) {
+            self.also.remove(k);
+        } else if self.selected.is_none() {
+            self.selected = Some(object);
+        } else {
+            self.also.push(object);
+        }
+    }
+
+    /// Objetos seleccionados, la base primero.
+    fn selection(&self) -> Vec<usize> {
+        self.selected.into_iter().chain(self.also.iter().copied()).collect()
+    }
+
+    /// Hace base a otro de los seleccionados (intercambia sus lugares).
+    fn set_base(&mut self, object: usize) {
+        if let (Some(k), Some(base)) = (self.also.iter().position(|&i| i == object), self.selected) {
+            self.also[k] = base;
+            self.selected = Some(object);
+        }
+    }
+
+    /// Selecciona todos los visibles, conservando la base si lo es.
+    fn select_all(&mut self) {
+        let visible: Vec<usize> = (0..self.objects.len()).filter(|&i| self.objects[i].visible).collect();
+        let base = self.selected.filter(|i| visible.contains(i)).or(visible.first().copied());
+        self.selected = base;
+        self.also = visible.into_iter().filter(|&i| Some(i) != base).collect();
+    }
+
+    /// Quita objetos de la escena y corrige los índices de la selección.
+    fn delete_objects(&mut self, mut objects: Vec<usize>) {
+        objects.retain(|&i| i < self.objects.len());
+        objects.sort_unstable();
+        objects.dedup();
+        let mut names = Vec::new();
+        for &removed in objects.iter().rev() {
+            names.push(self.objects.remove(removed).name);
+            let base = self.selected.and_then(|s| shift_after_remove(s, removed));
+            self.also = self.also.iter().filter_map(|&i| shift_after_remove(i, removed)).collect();
+            self.selected = match base {
+                Some(s) => Some(s),
+                None if self.selected.is_some() && !self.also.is_empty() => Some(self.also.remove(0)),
+                None => None,
+            };
+        }
+        self.status = match (names.as_slice(), i18n::current()) {
+            ([name], Lang::Es) => format!("Eliminado {name}"),
+            ([name], Lang::En) => format!("Deleted {name}"),
+            (_, Lang::Es) => format!("Eliminados {} objetos", names.len()),
+            (_, Lang::En) => format!("Deleted {} objects", names.len()),
         };
-        let op = self.bool_op;
-        let name = format!("{} {} {}", a.name, op.symbol(), b.name);
-        let start = Instant::now();
-        match csg::boolean(&a.world_mesh(), &b.world_mesh(), op) {
+        self.renaming = None;
+        self.array = None;
+    }
+
+    /// Operandos de una booleana sobre la selección (hacen falta dos o más).
+    fn operands(&self) -> Option<Operands> {
+        let ids = self.selection();
+        (ids.len() >= 2).then(|| {
+            Operands(ids.into_iter().map(|i| (i, Arc::as_ptr(&self.objects[i].mesh), self.objects[i].pose)).collect())
+        })
+    }
+
+    /// Por qué no se puede combinar la selección, si hay un motivo.
+    fn boolean_problem(&self) -> Option<String> {
+        let open: Vec<&str> =
+            self.selection().into_iter().filter(|&i| !self.objects[i].topology.is_closed()).map(|i| self.objects[i].name.as_str()).collect();
+        (!open.is_empty()).then(|| {
+            format!("{}: {}", tr("Hay mallas abiertas (repáralas primero)", "Some meshes are open (repair them first)"), open.join(", "))
+        })
+    }
+
+    fn operand_meshes(&self, operands: &Operands) -> Vec<MeshData> {
+        operands.0.iter().map(|&(i, ..)| self.objects[i].world_mesh()).collect()
+    }
+
+    /// Empieza a calcular de fondo la vista previa de `op`, si no está ya.
+    fn request_preview(&mut self, op: BooleanOp) {
+        let Some(operands) = self.operands() else { return };
+        if self.boolean_problem().is_some() || self.previews.iter().any(|p| p.op == op && p.operands == operands) {
+            return;
+        }
+        let meshes = self.operand_meshes(&operands);
+        let (tx, rx) = mpsc::channel();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let result = csg::boolean_many(&meshes, op);
+            let _ = tx.send((result, start.elapsed()));
+            let _ = proxy.send_event(());
+        });
+        self.previews.push(BooleanPreview { op, operands, state: PreviewState::Computing(rx) });
+    }
+
+    /// Descarta las vistas previas de otra selección y recoge las que terminaron.
+    fn update_previews(&mut self) {
+        let operands = self.operands();
+        self.previews.retain(|p| Some(&p.operands) == operands.as_ref());
+        let color = self.selected.map(|i| self.objects[i].color).unwrap_or([200, 200, 200]);
+        for preview in &mut self.previews {
+            let PreviewState::Computing(rx) = &preview.state else { continue };
+            let result = match rx.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => continue,
+                Err(TryRecvError::Disconnected) => (Err(tr("falló la operación", "the operation failed").into()), Duration::ZERO),
+            };
+            let model = match &result.0 {
+                Ok(Some(mesh)) => {
+                    let material = PhysicalMaterial::new_opaque(
+                        &self.context,
+                        &CpuMaterial {
+                            albedo: Srgba::new_opaque(color[0], color[1], color[2]),
+                            roughness: 0.7,
+                            metallic: 0.0,
+                            ..Default::default()
+                        },
+                    );
+                    Some(Box::new(Gm::new(Mesh::new(&self.context, &mesh.to_cpu_mesh()), material)))
+                }
+                _ => None,
+            };
+            preview.state = PreviewState::Done { result, model };
+        }
+    }
+
+    fn preview(&self, op: BooleanOp) -> Option<&BooleanPreview> {
+        self.previews.iter().find(|p| p.op == op)
+    }
+
+    /// Resultado listo de la booleana bajo el ratón, que se dibuja en lugar de los operandos:
+    /// `Some(None)` si es vacío.
+    fn shown_preview(&self, hover: Option<BooleanOp>) -> Option<Option<&Gm<Mesh, PhysicalMaterial>>> {
+        match &self.preview(hover?)?.state {
+            PreviewState::Done { result: (Ok(_), _), model } => Some(model.as_deref()),
+            _ => None,
+        }
+    }
+
+    /// Aplica `op` a la selección: los operandos se ocultan y el resultado, con el color
+    /// de la base, queda seleccionado. Usa la vista previa si ya está calculada.
+    fn apply_boolean(&mut self, op: BooleanOp) {
+        let Some(operands) = self.operands() else { return };
+        if let Some(problem) = self.boolean_problem() {
+            self.status = problem;
+            return;
+        }
+        let (result, time) = match self.previews.iter().position(|p| p.op == op && p.operands == operands) {
+            Some(k) => match self.previews.swap_remove(k).state {
+                PreviewState::Computing(rx) => rx
+                    .recv()
+                    .unwrap_or_else(|_| (Err(tr("falló la operación", "the operation failed").into()), Duration::ZERO)),
+                PreviewState::Done { result, .. } => result,
+            },
+            None => {
+                let meshes = self.operand_meshes(&operands);
+                let start = Instant::now();
+                (csg::boolean_many(&meshes, op), start.elapsed())
+            }
+        };
+        match result {
             Ok(Some(mesh)) => {
-                let (time, n) = (start.elapsed(), mesh.triangles.len());
-                self.status = match i18n::current() {
-                    Lang::Es => format!("{} en {time:.0?} ({n} triángulos)", op.label()),
-                    Lang::En => format!("{} in {time:.0?} ({n} triangles)", op.label()),
-                };
-                self.objects[self.bool_a].visible = false;
-                self.objects[self.bool_b].visible = false;
+                let ids: Vec<usize> = operands.0.iter().map(|&(i, ..)| i).collect();
+                let names: Vec<&str> = ids.iter().map(|&i| self.objects[i].name.as_str()).collect();
+                let name = combined_name(&names, op);
+                let color = self.objects[ids[0]].color;
+                let n = mesh.triangles.len();
+                for &i in &ids {
+                    self.objects[i].visible = false;
+                }
                 self.add_object(name, mesh);
+                if let Some(obj) = self.objects.last_mut() {
+                    obj.set_color(color);
+                }
+                self.status = match i18n::current() {
+                    Lang::Es => format!("{} de {} objetos en {time:.0?} ({n} triángulos)", op.label(), ids.len()),
+                    Lang::En => format!("{} of {} objects in {time:.0?} ({n} triangles)", op.label(), ids.len()),
+                };
             }
             Ok(None) => self.status = format!("{}: {}", op.label(), tr("el resultado es vacío", "the result is empty")),
             Err(e) => self.status = e,
@@ -810,7 +1035,7 @@ impl App {
                 primitive: o.primitive.clone(),
             })
             .collect();
-        SceneState { objects, selected: self.selected }
+        SceneState { objects, selected: self.selected, also: self.also.clone() }
     }
 
     /// Vuelve a un estado del historial. Reutiliza la malla en GPU de los objetos cuya
@@ -831,7 +1056,9 @@ impl App {
             objects.push(obj);
         }
         self.objects = objects;
-        self.selected = state.selected.filter(|&i| i < self.objects.len());
+        let n = self.objects.len();
+        self.selected = state.selected.filter(|&i| i < n);
+        self.also = state.also.iter().copied().filter(|&i| i < n && Some(i) != self.selected).collect();
         self.facets = None;
         self.renaming = None;
         self.array = None;
@@ -868,6 +1095,7 @@ impl App {
         let current = self.snapshot();
         if current.same_scene(&self.committed) {
             self.committed.selected = current.selected;
+            self.committed.also = current.also;
         } else {
             let previous = std::mem::replace(&mut self.committed, current);
             self.history.record(previous);
@@ -936,7 +1164,12 @@ struct UiActions {
     delete: Option<usize>,
     export: Option<usize>,
     pose: Option<(usize, Pose)>,
-    boolean: bool,
+    /// Booleana a aplicar a la selección.
+    boolean: Option<BooleanOp>,
+    /// Botón de booleana bajo el ratón: su resultado se muestra en el visor.
+    boolean_hover: Option<BooleanOp>,
+    /// Supr: eliminar todos los seleccionados.
+    delete_selection: bool,
     cut: bool,
     export_section: bool,
     add_primitive: Option<Primitive>,
@@ -966,6 +1199,7 @@ fn main() {
         .unwrap();
     winit_window.focus_window();
     let mut dialogs = dialog::Dialogs::new(event_loop.create_proxy());
+    let proxy = event_loop.create_proxy();
     let window = Window::from_winit_window(winit_window, event_loop, SurfaceSettings::default(), false).unwrap();
     let context = window.gl();
 
@@ -995,17 +1229,17 @@ fn main() {
         context: context.clone(),
         objects: Vec::new(),
         selected: None,
+        also: Vec::new(),
         status: String::new(),
-        bool_a: 0,
-        bool_b: 1,
-        bool_op: BooleanOp::Difference,
+        previews: Vec::new(),
+        proxy,
         tool: None,
         cut_pose: Pose::at(vec3(0.0, 0.0, 0.0)),
         facets: None,
         primitive_count: 0,
         align_on_place: true,
         history: History::new(100),
-        committed: SceneState { objects: Vec::new(), selected: None },
+        committed: SceneState { objects: Vec::new(), selected: None, also: Vec::new() },
         grid_spacing: ground.spacing,
         renaming: None,
         rename_needs_focus: false,
@@ -1041,6 +1275,7 @@ fn main() {
             extra_frames = 3;
         }
         let mut actions = UiActions::default();
+        app.update_previews();
         let window_viewport = frame_input.viewport;
         let dpr = frame_input.device_pixel_ratio;
 
@@ -1133,8 +1368,9 @@ fn main() {
                 (Key::Y, true) => app.redo(),
                 (Key::D, true) if has_selection => actions.clone = app.selected,
                 (Key::O, false) => control.set_orthographic(&mut camera, !control.is_orthographic()),
-                (Key::Escape, false) if app.tool.is_some() => app.escape(),
-                (Key::Delete, false) if has_selection => actions.delete = app.selected,
+                (Key::A, true) => app.select_all(),
+                (Key::Escape, false) if app.tool.is_some() || !app.also.is_empty() => app.escape(),
+                (Key::Delete, false) if has_selection => actions.delete_selection = true,
                 // Con Medir o Regla, X/Y/Z fijan el eje (o lo liberan si ya estaba fijado).
                 (key @ (Key::X | Key::Y | Key::Z), false) if measuring => {
                     let axis = match key {
@@ -1215,7 +1451,14 @@ fn main() {
                     let visible: Vec<usize> = (0..app.objects.len()).filter(|&i| app.objects[i].visible).collect();
                     let geometries = visible.iter().map(|&i| &app.objects[i].model.geometry);
                     if let Ok(hit) = pick(&context, &camera, click.position, geometries, Cull::None) {
-                        app.selected = hit.map(|h| visible[h.geometry_id as usize]);
+                        // Ctrl/Shift, o la herramienta Booleana, agregan o quitan de la selección.
+                        let extend = click.extend || app.tool == Some(Tool::Boolean);
+                        match hit.map(|h| visible[h.geometry_id as usize]) {
+                            Some(i) if extend => app.toggle_selected(i),
+                            Some(i) => app.select_only(Some(i)),
+                            None if extend => {}
+                            None => app.select_only(None),
+                        }
                     }
                 }
             }
@@ -1231,19 +1474,9 @@ fn main() {
             });
         }
         if let Some(i) = actions.delete {
-            let removed = app.objects.remove(i);
-            app.status = match i18n::current() {
-                Lang::Es => format!("Eliminado {}", removed.name),
-                Lang::En => format!("Deleted {}", removed.name),
-            };
-            // Los índices posteriores se corren en uno.
-            app.selected = match app.selected {
-                Some(s) if s == i => None,
-                Some(s) if s > i => Some(s - 1),
-                s => s,
-            };
-            app.renaming = None;
-            app.array = None;
+            app.delete_objects(vec![i]);
+        } else if actions.delete_selection {
+            app.delete_objects(app.selection());
         }
         if let Some(obj) = actions.export.and_then(|i| app.objects.get(i)).filter(|_| !dialogs.is_open()) {
             let default_name = format!("{}.stl", obj.name.trim_end_matches(".stl"));
@@ -1282,8 +1515,10 @@ fn main() {
         if actions.create_array {
             app.create_array();
         }
-        if actions.boolean {
-            app.apply_boolean();
+        if let Some(op) = actions.boolean {
+            app.apply_boolean(op);
+        } else if let Some(op) = actions.boolean_hover {
+            app.request_preview(op);
         }
         if actions.cut {
             if let Some(plane) = app.cut_plane() {
@@ -1352,6 +1587,15 @@ fn main() {
             }
             needs_fit = false;
         }
+        // La rueda sobre un menú o lista desplegable que tapa el visor (p. ej. el selector de
+        // fuentes) desplaza la lista; three-d no siempre la marca como manejada.
+        if pointer_over_ui {
+            for event in frame_input.events.iter_mut() {
+                if let Event::MouseWheel { handled, .. } = event {
+                    *handled = true;
+                }
+            }
+        }
         control.handle_events(&mut camera, &mut frame_input.events);
         if control.animate(&mut camera, frame_input.accumulated_time) {
             extra_frames = extra_frames.max(2);
@@ -1366,7 +1610,21 @@ fn main() {
             app.snapped_marks.clear();
         }
 
-        let mut scene: Vec<&dyn Object> = app.objects.iter().filter(|o| o.visible).map(|o| &o.model as &dyn Object).collect();
+        // Pasando el ratón por un botón de booleana con el resultado listo, este se dibuja en
+        // lugar de los operandos (nada, si es vacío).
+        let selection = app.selection();
+        let previewing = app.shown_preview(actions.boolean_hover).is_some();
+        for (i, obj) in app.objects.iter_mut().enumerate() {
+            obj.set_highlight(!previewing && selection.contains(&i));
+        }
+        let shown = app.shown_preview(actions.boolean_hover);
+        let mut scene: Vec<&dyn Object> = (0..app.objects.len())
+            .filter(|&i| app.objects[i].visible && !(shown.is_some() && selection.contains(&i)))
+            .map(|i| &app.objects[i].model as &dyn Object)
+            .collect();
+        if let Some(Some(model)) = shown {
+            scene.push(model);
+        }
         scene.push(&axes);
         scene.extend(ground.objects());
         if let Some(cache) = &app.facets {
@@ -1611,49 +1869,102 @@ fn primitive_icon(primitive: &Primitive) -> &'static str {
     }
 }
 
-fn boolean_panel(ui: &mut egui::Ui, app: &mut App, actions: &mut UiActions) {
-    if app.objects.len() < 2 {
-        ui.weak(tr("Se necesitan dos objetos", "Two objects are needed"));
+/// Booleanas de la selección: la lista de operandos (la base primero) y los botones de
+/// cada operación, con vista previa al pasar el ratón.
+fn combine_section(ui: &mut egui::Ui, app: &mut App, actions: &mut UiActions) {
+    let ids = app.selection();
+    theme::section_title(ui, &format!("{} ({})", tr("Combinar", "Combine"), ids.len()));
+    if ids.len() < 2 {
+        ui.weak(tr(
+            "Elige los objetos a combinar: Ctrl+clic (o clic, con la herramienta Booleana) en el visor o en la lista.",
+            "Pick the objects to combine: Ctrl+click (or click, with the Boolean tool) in the view or the list.",
+        ));
         return;
     }
-    app.bool_a = app.bool_a.min(app.objects.len() - 1);
-    app.bool_b = app.bool_b.min(app.objects.len() - 1);
-
-    for (label, index) in [("A", &mut app.bool_a), ("B", &mut app.bool_b)] {
+    let (mut new_base, mut remove) = (None, None);
+    for (k, &i) in ids.iter().enumerate() {
         ui.horizontal(|ui| {
-            ui.label(label);
-            egui::ComboBox::from_id_salt(label)
-                .selected_text(&app.objects[*index].name)
-                .width(200.0)
-                .show_ui(ui, |ui| {
-                    for (i, obj) in app.objects.iter().enumerate() {
-                        ui.selectable_value(index, i, &obj.name);
+            let name = app.objects[i].name.as_str();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if theme::mini(ui, true, icons::CANCEL, tr("Quitar de la selección", "Remove from selection")).clicked() {
+                    remove = Some(i);
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    if k == 0 {
+                        ui.add(egui::Label::new(theme::strong(name)).truncate());
+                        ui.weak(tr("base", "base"));
+                    } else {
+                        let label = ui.add(egui::Button::selectable(false, name).truncate());
+                        if label.on_hover_text(tr("Usar como base", "Use as base")).clicked() {
+                            new_base = Some(i);
+                        }
                     }
                 });
+            });
         });
     }
+    if let Some(i) = new_base {
+        app.set_base(i);
+    }
+    if let Some(i) = remove {
+        app.toggle_selected(i);
+    }
+
+    let problem = app.boolean_problem();
+    let names: Vec<&str> = app.selection().into_iter().map(|i| app.objects[i].name.as_str()).collect();
+    let others = match &names[1..] {
+        rest if rest.len() > 3 => format!("{} {}", rest.len(), tr("objetos", "objects")),
+        rest => rest.join(", "),
+    };
+    let n = names.len();
+    let descriptions = [
+        (BooleanOp::Union, icons::UNION, tr("Unir", "Union"), match i18n::current() {
+            Lang::Es => format!("Une los {n} objetos en un solo sólido"),
+            Lang::En => format!("Joins the {n} objects into one solid"),
+        }),
+        (BooleanOp::Difference, icons::DIFFERENCE, tr("Restar", "Subtract"), match i18n::current() {
+            Lang::Es => format!("Quita {others} de {}", names[0]),
+            Lang::En => format!("Removes {others} from {}", names[0]),
+        }),
+        (BooleanOp::Intersection, icons::INTERSECTION, tr("Intersecar", "Intersect"), match i18n::current() {
+            Lang::Es => format!("Deja solo el volumen común a los {n} objetos"),
+            Lang::En => format!("Keeps only the volume shared by the {n} objects"),
+        }),
+    ];
     ui.horizontal_wrapped(|ui| {
-        for op in BooleanOp::ALL {
-            let icon = match op {
-                BooleanOp::Union => icons::UNION,
-                BooleanOp::Difference => icons::DIFFERENCE,
-                BooleanOp::Intersection => icons::INTERSECTION,
+        for (op, icon, label, description) in descriptions {
+            let state = match app.preview(op).map(|p| &p.state) {
+                Some(PreviewState::Computing(_)) => Some(tr("Calculando la vista previa…", "Computing the preview…").to_string()),
+                Some(PreviewState::Done { result: (Ok(None), _), .. }) => Some(tr("El resultado es vacío", "The result is empty").to_string()),
+                Some(PreviewState::Done { result: (Err(e), _), .. }) => Some(e.clone()),
+                _ => None,
             };
-            let text = if op == BooleanOp::Difference { tr("Resta A − B", "Difference A − B") } else { op.label() };
-            ui.selectable_value(&mut app.bool_op, op, format!("{icon}  {text}"));
+            let hint = match &state {
+                Some(state) => format!("{description}\n{state}"),
+                None => description,
+            };
+            let button = theme::primary_button(ui, problem.is_none(), icon, label)
+                .on_hover_text(hint)
+                .on_disabled_hover_text(problem.clone().unwrap_or_default());
+            if button.hovered() && problem.is_none() {
+                actions.boolean_hover = Some(op);
+            }
+            if button.clicked() {
+                actions.boolean = Some(op);
+            }
         }
     });
-
-    let (a, b) = (&app.objects[app.bool_a], &app.objects[app.bool_b]);
-    let problem = if app.bool_a == app.bool_b {
-        Some(tr("A y B deben ser objetos distintos", "A and B must be different objects"))
-    } else if !a.topology.is_closed() || !b.topology.is_closed() {
-        Some(tr("Ambas mallas deben ser cerradas", "Both meshes must be closed"))
-    } else {
-        None
-    };
-    let button = theme::primary_button(ui, problem.is_none(), icons::OK, tr("Aplicar", "Apply"));
-    actions.boolean = button.on_disabled_hover_text(problem.unwrap_or_default()).clicked();
+    match problem {
+        Some(problem) => {
+            ui.colored_label(pal().warning, problem);
+        }
+        None => {
+            ui.weak(tr(
+                "Pasa el ratón por una operación para ver el resultado. Los originales quedan ocultos.",
+                "Hover an operation to preview the result. The originals are hidden.",
+            ));
+        }
+    }
 }
 
 fn side_panel(ui: &mut egui::Ui, app: &mut App, actions: &mut UiActions) {
@@ -1727,6 +2038,8 @@ fn panel_contents(ui: &mut egui::Ui, app: &mut App, actions: &mut UiActions) {
             "None loaded. Open an STL or add a primitive from the top bar.",
         ));
     }
+    let selection = app.selection();
+    let mut clicked = None;
     for (i, obj) in app.objects.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             eye_toggle(ui, &mut obj.visible);
@@ -1758,12 +2071,13 @@ fn panel_contents(ui: &mut egui::Ui, app: &mut App, actions: &mut UiActions) {
                 ui.menu_button(egui::RichText::new(icons::MORE).size(15.0), |ui| menu_action = object_menu(ui));
                 let label = ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     // Truncado al ancho libre: un nombre largo no debe tapar el botón de menú.
-                    let button = egui::Button::selectable(app.selected == Some(i), obj.name.as_str()).truncate();
+                    let button = egui::Button::selectable(selection.contains(&i), obj.name.as_str()).truncate();
                     ui.add(button).on_hover_text(&obj.name)
                 });
                 let label = label.inner;
                 if label.clicked() {
-                    app.selected = Some(i);
+                    let extend = ui.input(|i| i.modifiers.ctrl || i.modifiers.shift || i.modifiers.command);
+                    clicked = Some((i, extend || app.tool == Some(Tool::Boolean)));
                 }
                 if label.double_clicked() {
                     menu_action = Some(ObjectAction::Rename);
@@ -1777,7 +2091,7 @@ fn panel_contents(ui: &mut egui::Ui, app: &mut App, actions: &mut UiActions) {
                 }
                 Some(ObjectAction::Clone) => actions.clone = Some(i),
                 Some(ObjectAction::Array) => {
-                    app.selected = Some(i);
+                    clicked = Some((i, false));
                     app.array = Some(ArrayParams { object: i, columns: 2, rows: 2, gap_x: 5.0, gap_y: 5.0 });
                 }
                 Some(ObjectAction::Export) => actions.export = Some(i),
@@ -1785,6 +2099,16 @@ fn panel_contents(ui: &mut egui::Ui, app: &mut App, actions: &mut UiActions) {
                 None => {}
             }
         });
+    }
+    match clicked {
+        Some((i, true)) => app.toggle_selected(i),
+        Some((i, false)) => app.select_only(Some(i)),
+        None => {}
+    }
+
+    if app.also.len() + usize::from(app.selected.is_some()) >= 2 || app.tool == Some(Tool::Boolean) {
+        ui.separator();
+        combine_section(ui, app, actions);
     }
 
     if let Some(obj) = app.selected.and_then(|i| app.objects.get(i)) {
@@ -2047,7 +2371,9 @@ fn tool_section(ui: &mut egui::Ui, app: &mut App, actions: &mut UiActions) {
         }
         Tool::Scale => scale_section(ui, app, actions, i),
         Tool::Cut => cut_section(ui, app, actions, i),
-        Tool::Boolean => boolean_panel(ui, app, actions),
+        Tool::Boolean => {
+            ui.weak(tr("Con esta herramienta, un clic agrega o quita objetos de la selección.", "With this tool, a click adds or removes objects from the selection."));
+        }
         Tool::Measure | Tool::Ruler => {}
         Tool::PlaceOnFace => {
             ui.checkbox(&mut app.align_on_place, tr("Alinear con los ejes X/Y", "Align with the X/Y axes")).on_hover_text(tr(
@@ -2283,7 +2609,22 @@ fn normal_range((min, max): (Vec3, Vec3), n: Vec3) -> (f32, f32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{array_offsets, copy_name, uniform_factor, window_icon};
+    use super::{BooleanOp, array_offsets, combined_name, copy_name, shift_after_remove, uniform_factor, window_icon};
+
+    #[test]
+    fn indices_shift_after_removing_an_object() {
+        assert_eq!(shift_after_remove(1, 3), Some(1));
+        assert_eq!(shift_after_remove(3, 3), None);
+        assert_eq!(shift_after_remove(5, 3), Some(4));
+    }
+
+    #[test]
+    fn combined_names_shorten_long_lists() {
+        assert_eq!(combined_name(&["Cubo 1", "Esfera 2"], BooleanOp::Union), "Cubo 1 + Esfera 2");
+        assert_eq!(combined_name(&["A", "B", "C"], BooleanOp::Difference), "A − B − C");
+        let long = combined_name(&["A", "B", "C", "D", "E"], BooleanOp::Intersection);
+        assert!(long.starts_with("A & 4 "), "{long}");
+    }
 
     #[test]
     fn window_icon_decodes() {
