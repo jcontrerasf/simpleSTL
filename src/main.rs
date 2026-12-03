@@ -16,6 +16,7 @@ mod primitives;
 mod repair;
 mod section;
 mod snap;
+mod text;
 mod theme;
 mod toolbar;
 mod viewcube;
@@ -145,6 +146,8 @@ enum FileAction {
     Open,
     ExportStl(MeshData),
     ExportSection(SectionExport),
+    /// Fuente para el texto con este índice.
+    LoadFont(usize),
 }
 
 /// Secciones listas para escribir: contornos en los ejes del plano y su caja común.
@@ -374,13 +377,30 @@ impl App {
         self.facets = None;
     }
 
+    /// Agrega un archivo de fuente y, si el objeto sigue siendo un texto, lo pasa a esa fuente.
+    fn load_font(&mut self, object: usize, path: &Path) {
+        let faces = match text::load_file(path) {
+            Ok(faces) => faces,
+            Err(e) => {
+                self.status = format!("{}: {e}", tr("No se pudo cargar la fuente", "Could not load the font"));
+                return;
+            }
+        };
+        // De una colección se usa la primera cara regular, si la hay.
+        let font = faces.iter().find(|f| f.style == "Regular").unwrap_or(&faces[0]).clone();
+        self.status = format!("{} {} {}", tr("Fuente cargada:", "Font loaded:"), font.family, font.style);
+        if let Some(Primitive::Text { text, height, depth, align, .. }) = self.objects.get(object).and_then(|o| o.primitive.clone()) {
+            self.resize_primitive(object, Primitive::Text { text, font, height, depth, align });
+        }
+    }
+
     /// Agrega una copia del objeto desplazada `offset` y devuelve su índice.
     fn add_copy(&mut self, object: usize, offset: Vec3) -> usize {
         let original = &self.objects[object];
         let mut pose = original.pose;
         pose.translation += offset;
         let name = copy_name(&original.name, self.objects.iter().map(|o| o.name.as_str()));
-        let (mesh, primitive) = (original.mesh.clone(), original.primitive);
+        let (mesh, primitive) = (original.mesh.clone(), original.primitive.clone());
         let mut copy = SceneObject::from_local(&self.context, name, mesh, pose, self.next_color());
         copy.primitive = primitive;
         self.objects.push(copy);
@@ -439,7 +459,7 @@ impl App {
     /// siendo de ese tipo; si no, la pieza pasa a ser una malla común con su escala.
     fn settle_scale(&mut self) {
         let Some(obj) = self.selected.and_then(|i| self.objects.get_mut(i)) else { return };
-        let Some(primitive) = obj.primitive else { return };
+        let Some(primitive) = &obj.primitive else { return };
         let s = obj.pose.scale;
         if s == vec3(1.0, 1.0, 1.0) {
             return;
@@ -787,7 +807,7 @@ impl App {
                 pose: o.pose,
                 color: o.color,
                 visible: o.visible,
-                primitive: o.primitive,
+                primitive: o.primitive.clone(),
             })
             .collect();
         SceneState { objects, selected: self.selected }
@@ -806,7 +826,7 @@ impl App {
             obj.name = s.name.clone();
             obj.set_color(s.color);
             obj.visible = s.visible;
-            obj.primitive = s.primitive;
+            obj.primitive = s.primitive.clone();
             obj.set_pose(s.pose);
             objects.push(obj);
         }
@@ -922,6 +942,8 @@ struct UiActions {
     add_primitive: Option<Primitive>,
     clone: Option<usize>,
     resize: Option<(usize, Primitive)>,
+    /// Elegir un archivo de fuente para el texto con este índice.
+    load_font: Option<usize>,
     repair: Option<usize>,
     scale: Option<(usize, Vec3)>,
     create_array: bool,
@@ -929,6 +951,9 @@ struct UiActions {
 
 fn main() {
     i18n::set(i18n::detect());
+    // Buscar las fuentes del sistema puede tardar; se hace de fondo para que el primer texto
+    // no detenga la ventana.
+    std::thread::spawn(text::families);
     // La ventana se crea con winit directamente: `WindowSettings` de three-d no permite
     // ponerle ícono.
     let event_loop = winit::event_loop::EventLoop::new();
@@ -1241,6 +1266,16 @@ fn main() {
         if let Some((i, primitive)) = actions.resize {
             app.resize_primitive(i, primitive);
         }
+        if let Some(i) = actions.load_font.filter(|_| !dialogs.is_open()) {
+            dialogs.open(FileAction::LoadFont(i), || {
+                rfd::FileDialog::new()
+                    .set_title(tr("Cargar fuente", "Load font"))
+                    .add_filter(tr("Fuentes", "Fonts"), &["ttf", "otf", "ttc", "otc", "TTF", "OTF", "TTC"])
+                    .pick_file()
+                    .into_iter()
+                    .collect()
+            });
+        }
         if let Some(i) = actions.repair {
             app.repair_object(i);
         }
@@ -1291,6 +1326,11 @@ fn main() {
                 FileAction::ExportSection(export) => {
                     if let Some(path) = paths.into_iter().next() {
                         app.finish_section_export(path, export);
+                    }
+                }
+                FileAction::LoadFont(i) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        app.load_font(i, &path);
                     }
                 }
             }
@@ -1526,6 +1566,11 @@ fn top_bar(ui: &mut egui::Ui, app: &mut App, logo: Option<&egui::TextureHandle>,
                         ui.close();
                     }
                 }
+                ui.separator();
+                if ui.button(format!("{}  {}", icons::TEXT, tr("Texto", "Text"))).clicked() {
+                    actions.add_primitive = Some(Primitive::default_text());
+                    ui.close();
+                }
             })
             .response
             .on_hover_text(tr("Agregar primitiva", "Add primitive"));
@@ -1562,6 +1607,7 @@ fn primitive_icon(primitive: &Primitive) -> &'static str {
         Primitive::Cone { .. } => icons::CONE,
         Primitive::Tube { .. } => icons::TUBE,
         Primitive::RoundedBox { .. } => icons::ROUNDED_BOX,
+        Primitive::Text { .. } => icons::TEXT,
     }
 }
 
@@ -1795,9 +1841,13 @@ fn panel_contents(ui: &mut egui::Ui, app: &mut App, actions: &mut UiActions) {
                 actions.repair = app.selected;
             }
         }
-        if let (Some(primitive), Some(i)) = (obj.primitive, app.selected) {
-            if let Some(resized) = dimensions_section(ui, primitive) {
+        if let (Some(primitive), Some(i)) = (obj.primitive.clone(), app.selected) {
+            let mut load_font = false;
+            if let Some(resized) = dimensions_section(ui, primitive, &mut load_font) {
                 actions.resize = Some((i, resized));
+            }
+            if load_font {
+                actions.load_font = Some(i);
             }
         }
     }
@@ -1813,7 +1863,7 @@ fn panel_contents(ui: &mut egui::Ui, app: &mut App, actions: &mut UiActions) {
 }
 
 /// Parámetros editables de una primitiva. Devuelve los nuevos si el usuario cambió alguno.
-fn dimensions_section(ui: &mut egui::Ui, mut primitive: Primitive) -> Option<Primitive> {
+fn dimensions_section(ui: &mut egui::Ui, mut primitive: Primitive, load_font: &mut bool) -> Option<Primitive> {
     let mut changed = false;
     let mut length = |ui: &mut egui::Ui, label: &str, value: &mut f32| {
         ui.label(label);
@@ -1821,7 +1871,8 @@ fn dimensions_section(ui: &mut egui::Ui, mut primitive: Primitive) -> Option<Pri
         changed |= ui.add(drag).changed();
         ui.end_row();
     };
-    theme::section_title(ui, tr("Dimensiones", "Dimensions"));
+    let title = if matches!(primitive, Primitive::Text { .. }) { tr("Texto", "Text") } else { tr("Dimensiones", "Dimensions") };
+    theme::section_title(ui, title);
     let mut segments_changed = false;
     egui::Grid::new("dimensions").num_columns(2).show(ui, |ui| match &mut primitive {
         Primitive::Box { size } => {
@@ -1872,8 +1923,82 @@ fn dimensions_section(ui: &mut egui::Ui, mut primitive: Primitive) -> Option<Pri
             ui.label(tr("Segmentos", "Segments"));
             segments_changed |= ui.add(egui::DragValue::new(segments).range(primitives::SEGMENTS)).changed();
         }
+        Primitive::Text { text, font, height, depth, align } => {
+            ui.label(tr("Contenido", "Content"));
+            let edit = egui::TextEdit::multiline(text).desired_rows(2).desired_width(f32::INFINITY);
+            segments_changed |= ui.add(edit).changed();
+            ui.end_row();
+            ui.label(tr("Fuente", "Font"));
+            if let Some(new_font) = font_picker(ui, font) {
+                *font = new_font;
+                segments_changed = true;
+            }
+            ui.end_row();
+            ui.label("");
+            let button = theme::button(ui, true, icons::OPEN, tr("Cargar fuente…", "Load font…"))
+                .on_hover_text(tr("Usar un archivo .ttf u .otf descargado", "Use a downloaded .ttf or .otf file"));
+            *load_font |= button.clicked();
+            ui.end_row();
+            length(ui, tr("Altura de letra", "Letter height"), height);
+            length(ui, tr("Profundidad", "Depth"), depth);
+            ui.label(tr("Alineación", "Alignment"));
+            ui.horizontal(|ui| {
+                let options = [
+                    (text::Align::Left, icons::ALIGN_LEFT, tr("Izquierda", "Left")),
+                    (text::Align::Center, icons::ALIGN_CENTER, tr("Centro", "Center")),
+                    (text::Align::Right, icons::ALIGN_RIGHT, tr("Derecha", "Right")),
+                ];
+                for (value, icon, hint) in options {
+                    if theme::toggle(ui, true, *align == value, icon, hint).clicked() && *align != value {
+                        *align = value;
+                        segments_changed = true;
+                    }
+                }
+            });
+            ui.end_row();
+        }
     });
     (changed || segments_changed).then(|| primitive.normalized())
+}
+
+/// Selectores de familia y estilo. Devuelve la fuente elegida si cambió.
+fn font_picker(ui: &mut egui::Ui, font: &text::FontSpec) -> Option<text::FontSpec> {
+    let families = text::families();
+    let mut chosen = None;
+    ui.vertical(|ui| {
+        let filter_id = ui.id().with("font_filter");
+        let mut filter = ui.data_mut(|d| d.get_temp::<String>(filter_id)).unwrap_or_default();
+        egui::ComboBox::from_id_salt("font_family")
+            .selected_text(&font.family)
+            .width(ui.available_width())
+            .height(320.0)
+            .show_ui(ui, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut filter).hint_text(tr("Buscar…", "Search…")));
+                let needle = filter.to_lowercase();
+                for family in families.iter().filter(|f| f.name.to_lowercase().contains(&needle)) {
+                    if ui.selectable_label(family.name == font.family, &family.name).clicked() && family.name != font.family {
+                        // Se mantiene el estilo si la familia nueva lo tiene.
+                        let face = family.faces.iter().find(|f| f.style == font.style).or(family.faces.first());
+                        chosen = face.cloned();
+                    }
+                }
+            });
+        ui.data_mut(|d| d.insert_temp(filter_id, filter));
+        let faces = families.iter().find(|f| f.name == font.family).map(|f| f.faces.as_slice()).unwrap_or_default();
+        if faces.len() > 1 {
+            egui::ComboBox::from_id_salt("font_style")
+                .selected_text(&font.style)
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for face in faces {
+                        if ui.selectable_label(face.style == font.style, &face.style).clicked() && face != font {
+                            chosen = Some(face.clone());
+                        }
+                    }
+                });
+        }
+    });
+    chosen
 }
 
 /// Opciones de la herramienta activa (solo esa) para el objeto seleccionado.

@@ -11,7 +11,8 @@ primitivas).
 | `src/main.rs` | Estado de la aplicación (`App`, `SceneObject`), ciclo de dibujo, barra superior y panel lateral |
 | `src/mesh.rs` | `MeshData`: malla indexada independiente del renderer. Lectura y escritura de STL, topología, volumen, centroide |
 | `src/csg.rs` | Puente con Manifold: booleanas, `split` por plano, envolvente convexa, primitivas |
-| `src/primitives.rs` | `Primitive`: parámetros de cubo, esfera, cilindro y cono, y su malla |
+| `src/primitives.rs` | `Primitive`: parámetros de cubo, esfera, cilindro, cono, tubo, caja redondeada y texto, y su malla |
+| `src/text.rs` | Fuentes del sistema (fontdb) y de archivos, contornos de los glifos (ttf-parser) y su extrusión |
 | `src/place_on_face.rs` | Caras candidatas para apoyar y la rotación que las deja en el suelo |
 | `src/manipulator.rs` | `Pose` y el manipulador 3D (transform-gizmo) alimentado con eventos de three-d |
 | `src/camera.rs` | Cámara tornamesa (azimut y elevación), desplazamiento, zoom, encuadre y transiciones animadas |

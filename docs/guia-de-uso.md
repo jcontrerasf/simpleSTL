@@ -117,7 +117,7 @@ Para probarlo está `samples/cubo_roto.stl`.
 
 ## Primitivas
 
-**Primitivas** → *Cubo*, *Esfera*, *Cilindro*, *Cono*, *Tubo* o *Caja redondeada*. La
+**Primitivas** → *Cubo*, *Esfera*, *Cilindro*, *Cono*, *Tubo*, *Caja redondeada* o *Texto*. La
 pieza aparece apoyada en la base, a la derecha de lo que ya hay en la escena.
 
 Al seleccionar una primitiva aparece la sección **Dimensiones**:
@@ -137,6 +137,28 @@ agujero siempre queda más angosto que el tubo.
 La **caja redondeada** tiene las aristas verticales redondeadas. Con radio 0 es una caja
 común, y con el radio máximo (la mitad del lado menor) es una ranura extruida: dos
 semicírculos unidos por rectas. Si el radio no cabe, se ajusta solo.
+
+### Texto
+
+**Primitivas** → *Texto* agrega un texto extruido: las letras son un sólido cerrado, que
+se puede imprimir tal cual o restar a otra pieza con la booleana *Resta* para grabarlo.
+Su sección **Texto** tiene:
+
+- **Contenido**: el texto; cada línea nueva baja un renglón. Si queda vacío, se conserva
+  el último texto.
+- **Fuente**: cualquiera de las instaladas en el sistema (con un buscador, porque suelen
+  ser cientos) y su estilo (Regular, Bold, Italic…). Si el sistema no tiene fuentes, se
+  usa la Inter que trae el programa.
+- **Cargar fuente…**: usa un archivo `.ttf`, `.otf` o `.ttc` descargado. La fuente queda
+  en la lista hasta cerrar el programa; el texto recuerda la ruta del archivo.
+- **Altura de letra**: la altura de las mayúsculas, en mm.
+- **Profundidad**: el espesor de la extrusión, en mm.
+- **Alineación** de las líneas: izquierda, centro o derecha.
+
+Cada carácter se dibuja con su glifo y el kerning básico de la fuente: funciona bien con
+el alfabeto latino (con tildes y ñ), el griego y el cirílico, pero no arma ligaduras ni
+escrituras como el árabe. Al escalar con la misma proporción en X e Y, la escala pasa a
+la altura de letra y la profundidad.
 
 Al cambiar un valor, la base de la pieza se queda a la misma altura. Después de un
 corte o una booleana, el resultado ya no es una primitiva y sus dimensiones no se

@@ -3,7 +3,7 @@
 //! Manifold exige mallas cerradas y orientables; `MeshData::topology` permite
 //! avisarle al usuario antes de intentar la operación.
 
-use manifold3d::{Manifold, OpType};
+use manifold3d::{CrossSection, FillRule, Manifold, OpType};
 
 use crate::i18n::tr;
 use crate::mesh::MeshData;
@@ -140,6 +140,21 @@ pub fn rounded_box(x: f32, y: f32, z: f32, radius: f32, segments: u32) -> Option
         }
     }
     convex_hull(&points)
+}
+
+/// Extruye en Z, con altura `depth`, la región que encierran los contornos `polygons`
+/// según la regla "distinto de cero" (la de las fuentes TrueType: los agujeros giran al
+/// revés). El sólido queda centrado en el origen.
+pub fn extrude_polygons(polygons: &[Vec<[f64; 2]>], depth: f32) -> Option<MeshData> {
+    let section = CrossSection::from_polygons_with_fill_rule(polygons, FillRule::NonZero);
+    if section.is_empty() {
+        return None;
+    }
+    let solid = section.extrude(depth as f64);
+    let bbox = solid.bounding_box()?;
+    let (min, max) = (bbox.min(), bbox.max());
+    let center = [0, 1, 2].map(|i| (min[i] + max[i]) / 2.0);
+    from_manifold(&solid.translate(-center[0], -center[1], -center[2]))
 }
 
 /// Envolvente convexa de un conjunto de puntos.

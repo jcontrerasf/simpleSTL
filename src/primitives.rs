@@ -1,11 +1,12 @@
-//! Primitivas paramétricas (cubo, esfera, cilindro, cono, tubo, caja redondeada). El objeto guarda sus parámetros para
+//! Primitivas paramétricas (cubo, esfera, cilindro, cono, tubo, caja redondeada, texto). El objeto guarda sus parámetros para
 //! poder cambiarle el tamaño regenerando la malla.
 
 use crate::csg;
 use crate::i18n::tr;
 use crate::mesh::MeshData;
+use crate::text::{self, Align, FontSpec};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Primitive {
     Box { size: [f32; 3] },
     Sphere { radius: f32, segments: u32 },
@@ -16,6 +17,8 @@ pub enum Primitive {
     Tube { radius_outer: f32, radius_inner: f32, height: f32, segments: u32 },
     /// Caja con las aristas verticales redondeadas; con el radio máximo, una ranura extruida.
     RoundedBox { size: [f32; 3], radius: f32, segments: u32 },
+    /// Texto extruido en Z. `height` es la altura de las mayúsculas; `depth`, el espesor.
+    Text { text: String, font: FontSpec, height: f32, depth: f32, align: Align },
 }
 
 pub const MIN_SIZE: f32 = 0.01;
@@ -31,6 +34,17 @@ impl Primitive {
         Primitive::RoundedBox { size: [30.0, 10.0, 5.0], radius: 5.0, segments: 48 },
     ];
 
+    /// Texto nuevo, con la fuente por defecto (la primera vez busca las del sistema).
+    pub fn default_text() -> Primitive {
+        Primitive::Text {
+            text: crate::i18n::tr("Texto", "Text").into(),
+            font: text::default_font(),
+            height: 10.0,
+            depth: 2.0,
+            align: Align::Center,
+        }
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             Primitive::Box { .. } => tr("Cubo", "Box"),
@@ -39,6 +53,7 @@ impl Primitive {
             Primitive::Cone { .. } => tr("Cono", "Cone"),
             Primitive::Tube { .. } => tr("Tubo", "Tube"),
             Primitive::RoundedBox { .. } => tr("Caja redondeada", "Rounded box"),
+            Primitive::Text { .. } => tr("Texto", "Text"),
         }
     }
 
@@ -63,7 +78,7 @@ impl Primitive {
         let [sx, sy, sz] = s;
         let same = |a: f32, b: f32| (a - b).abs() <= 1e-4 * a.abs().max(b.abs());
         let round_base = same(sx, sy);
-        let scaled = match *self {
+        let scaled = match self.clone() {
             Primitive::Box { size: [x, y, z] } => Primitive::Box { size: [x * sx, y * sy, z * sz] },
             Primitive::RoundedBox { size: [x, y, z], radius, segments } if round_base => {
                 Primitive::RoundedBox { size: [x * sx, y * sy, z * sz], radius: radius * sx, segments }
@@ -79,6 +94,9 @@ impl Primitive {
             }
             Primitive::Tube { radius_outer, radius_inner, height, segments } if round_base => {
                 Primitive::Tube { radius_outer: radius_outer * sx, radius_inner: radius_inner * sx, height: height * sz, segments }
+            }
+            Primitive::Text { text, font, height, depth, align } if round_base => {
+                Primitive::Text { text, font, height: height * sx, depth: depth * sz, align }
             }
             _ => return None,
         };
@@ -98,6 +116,7 @@ impl Primitive {
                 csg::tube(radius_outer, radius_inner, height, segments)
             }
             Primitive::RoundedBox { size: [x, y, z], radius, segments } => csg::rounded_box(x, y, z, radius, segments),
+            Primitive::Text { ref text, ref font, height, depth, align } => text::mesh(text, font, height, depth, align),
         }
     }
 }
@@ -155,6 +174,13 @@ mod tests {
         let slot = Primitive::RoundedBox { size: [30.0, 10.0, 5.0], radius: 5.0, segments: 48 };
         assert_eq!(slot.scaled([2.0, 2.0, 1.0]), Some(Primitive::RoundedBox { size: [60.0, 20.0, 5.0], radius: 10.0, segments: 48 }));
         assert_eq!(slot.scaled([2.0, 1.0, 1.0]), None);
+
+        let font = FontSpec { family: "Inter".into(), style: "Regular".into(), path: None, index: 0 };
+        let label = Primitive::Text { text: "Hola".into(), font, height: 10.0, depth: 2.0, align: Align::Left };
+        let Some(Primitive::Text { height, depth, .. }) = label.scaled([1.5, 1.5, 2.0]) else { panic!() };
+        assert_eq!((height, depth), (15.0, 4.0));
+        assert!(label.mesh().is_some_and(|m| m.topology().is_closed()));
+        assert_eq!(label.scaled([2.0, 1.0, 1.0]), None);
     }
 
     #[test]

@@ -33,6 +33,10 @@ pub const CYLINDER: &str = "\u{E8FC}"; // cylinder
 pub const CONE: &str = "\u{E4B0}"; // triangle
 pub const TUBE: &str = "\u{E564}"; // disc
 pub const ROUNDED_BOX: &str = "\u{E700}"; // pill
+pub const TEXT: &str = "\u{E48A}"; // text-t
+pub const ALIGN_LEFT: &str = "\u{E484}"; // text-align-left
+pub const ALIGN_CENTER: &str = "\u{E480}"; // text-align-center
+pub const ALIGN_RIGHT: &str = "\u{E486}"; // text-align-right
 
 // Herramientas.
 pub const MOVE: &str = "\u{E0A4}"; // arrows-out-cardinal

@@ -1,5 +1,14 @@
 # Cambios
 
+## [Sin publicar]
+
+### Nuevo
+
+- **Texto extruido:** *Primitivas* → *Texto* crea letras sólidas con cualquier fuente
+  del sistema o con un archivo `.ttf`/`.otf` descargado (*Cargar fuente…*). Se editan el
+  contenido (varias líneas), la fuente y su estilo, la altura de las mayúsculas, la
+  profundidad y la alineación. Se puede restar a otra pieza para grabarlo.
+
 ## [0.3.0] - 2026-10-27
 
 ### Nuevo
