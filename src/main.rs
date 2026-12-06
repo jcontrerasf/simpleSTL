@@ -11,11 +11,13 @@ mod icons;
 mod manipulator;
 mod measure;
 mod mesh;
+mod outline;
 mod place_on_face;
 mod primitives;
 mod repair;
 mod section;
 mod snap;
+mod svg;
 mod text;
 mod theme;
 mod toolbar;
@@ -198,6 +200,7 @@ enum FileAction {
     ExportSection(SectionExport),
     /// Fuente para el texto con este índice.
     LoadFont(usize),
+    ImportSvg,
 }
 
 /// Secciones listas para escribir: contornos en los ejes del plano y su caja común.
@@ -407,7 +410,10 @@ impl App {
         };
         let pose = Pose::at(vec3(x, 0.0, -local_min.z));
         self.primitive_count += 1;
-        let name = format!("{} {}", primitive.label(), self.primitive_count);
+        let name = match &primitive {
+            Primitive::Svg { shape, .. } => shape.name.clone(),
+            _ => format!("{} {}", primitive.label(), self.primitive_count),
+        };
         let mut obj = SceneObject::from_local(&self.context, name, Arc::new(mesh), pose, self.next_color());
         obj.primitive = Some(primitive);
         self.status = match i18n::current() {
@@ -446,6 +452,17 @@ impl App {
         self.status = format!("{} {} {}", tr("Fuente cargada:", "Font loaded:"), font.family, font.style);
         if let Some(Primitive::Text { text, height, depth, align, .. }) = self.objects.get(object).and_then(|o| o.primitive.clone()) {
             self.resize_primitive(object, Primitive::Text { text, font, height, depth, align });
+        }
+    }
+
+    /// Agrega un dibujo SVG extruido, a su tamaño natural si es razonable.
+    fn import_svg(&mut self, path: &Path) {
+        match svg::load_file(path) {
+            Ok(shape) => {
+                let width = shape.default_width();
+                self.add_primitive(Primitive::Svg { shape, width, depth: 2.0 });
+            }
+            Err(e) => self.status = format!("{} {}: {e}", tr("Error en", "Error in"), path.display()),
         }
     }
 
@@ -538,6 +555,9 @@ impl App {
     }
 
     fn load(&mut self, path: &Path) {
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
+            return self.import_svg(path);
+        }
         match MeshData::load_stl(path) {
             Ok(mesh) => {
                 let name = path.file_name().map_or(tr("sin nombre", "unnamed").into(), |n| n.to_string_lossy().into_owned());
@@ -1158,6 +1178,8 @@ impl App {
 #[derive(Default)]
 struct UiActions {
     open: bool,
+    /// Abrir el diálogo para importar SVG extruidos.
+    import_svg: bool,
     fit: bool,
     undo: bool,
     redo: bool,
@@ -1467,8 +1489,10 @@ fn main() {
         if actions.open {
             dialogs.open(FileAction::Open, || {
                 rfd::FileDialog::new()
-                    .set_title(tr("Abrir STL", "Open STL"))
+                    .set_title(tr("Abrir STL o SVG", "Open STL or SVG"))
+                    .add_filter(tr("STL o SVG", "STL or SVG"), &["stl", "STL", "svg", "SVG"])
                     .add_filter("STL", &["stl", "STL"])
+                    .add_filter(tr("SVG (se extruye)", "SVG (extruded)"), &["svg", "SVG"])
                     .pick_files()
                     .unwrap_or_default()
             });
@@ -1507,6 +1531,15 @@ fn main() {
                     .pick_file()
                     .into_iter()
                     .collect()
+            });
+        }
+        if actions.import_svg && !dialogs.is_open() {
+            dialogs.open(FileAction::ImportSvg, || {
+                rfd::FileDialog::new()
+                    .set_title(tr("Importar SVG", "Import SVG"))
+                    .add_filter("SVG", &["svg", "SVG"])
+                    .pick_files()
+                    .unwrap_or_default()
             });
         }
         if let Some(i) = actions.repair {
@@ -1567,6 +1600,13 @@ fn main() {
                     if let Some(path) = paths.into_iter().next() {
                         app.load_font(i, &path);
                     }
+                }
+                FileAction::ImportSvg => {
+                    let before = app.objects.len();
+                    for path in &paths {
+                        app.import_svg(path);
+                    }
+                    needs_fit |= before == 0 && !app.objects.is_empty();
                 }
             }
         }
@@ -1829,6 +1869,13 @@ fn top_bar(ui: &mut egui::Ui, app: &mut App, logo: Option<&egui::TextureHandle>,
                     actions.add_primitive = Some(Primitive::default_text());
                     ui.close();
                 }
+                let svg = ui
+                    .button(format!("{}  {}", icons::SVG, tr("Importar SVG…", "Import SVG…")))
+                    .on_hover_text(tr("Extruir las figuras y trazos de un dibujo SVG", "Extrude the shapes and strokes of an SVG drawing"));
+                if svg.clicked() {
+                    actions.import_svg = true;
+                    ui.close();
+                }
             })
             .response
             .on_hover_text(tr("Agregar primitiva", "Add primitive"));
@@ -1866,6 +1913,7 @@ fn primitive_icon(primitive: &Primitive) -> &'static str {
         Primitive::Tube { .. } => icons::TUBE,
         Primitive::RoundedBox { .. } => icons::ROUNDED_BOX,
         Primitive::Text { .. } => icons::TEXT,
+        Primitive::Svg { .. } => icons::SVG,
     }
 }
 
@@ -2195,7 +2243,11 @@ fn dimensions_section(ui: &mut egui::Ui, mut primitive: Primitive, load_font: &m
         changed |= ui.add(drag).changed();
         ui.end_row();
     };
-    let title = if matches!(primitive, Primitive::Text { .. }) { tr("Texto", "Text") } else { tr("Dimensiones", "Dimensions") };
+    let title = match primitive {
+        Primitive::Text { .. } => tr("Texto", "Text"),
+        Primitive::Svg { .. } => "SVG",
+        _ => tr("Dimensiones", "Dimensions"),
+    };
     theme::section_title(ui, title);
     let mut segments_changed = false;
     egui::Grid::new("dimensions").num_columns(2).show(ui, |ui| match &mut primitive {
@@ -2280,6 +2332,23 @@ fn dimensions_section(ui: &mut egui::Ui, mut primitive: Primitive, load_font: &m
                 }
             });
             ui.end_row();
+        }
+        Primitive::Svg { shape, width, depth } => {
+            ui.label(tr("Archivo", "File"));
+            ui.label(&shape.name);
+            ui.end_row();
+            length(ui, tr("Ancho (X)", "Width (X)"), width);
+            // El alto sigue la proporción del dibujo; editarlo cambia el ancho.
+            let aspect = (shape.size[1] / shape.size[0]) as f32;
+            let mut height = *width * aspect;
+            ui.label(tr("Alto (Y)", "Height (Y)"));
+            let drag = egui::DragValue::new(&mut height).range(primitives::MIN_SIZE..=f32::MAX).speed(0.1).max_decimals(2);
+            if ui.add(drag).changed() {
+                *width = height / aspect;
+                segments_changed = true;
+            }
+            ui.end_row();
+            length(ui, tr("Profundidad", "Depth"), depth);
         }
     });
     (changed || segments_changed).then(|| primitive.normalized())

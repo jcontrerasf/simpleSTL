@@ -7,7 +7,7 @@
 Visor y editor sencillo de archivos STL escrito en Rust. Permite cargar varias
 piezas, moverlas y rotarlas, cortarlas con un plano, combinarlas con operaciones
 booleanas, apoyarlas sobre una de sus caras y crear primitivas (cubo, esfera,
-cilindro, cono…) y texto extruido.
+cilindro, cono…), texto extruido y dibujos SVG extruidos.
 
 La interfaz está inspirada en PrusaSlicer y FreeCAD: una barra superior con las
 herramientas, un cubo de navegación y un panel lateral con la lista de objetos.
@@ -42,6 +42,7 @@ herramientas, un cubo de navegación y un panel lateral con la lista de objetos.
   cuyas dimensiones se pueden editar después de crearlas.
 - **Texto extruido** con cualquier fuente del sistema o un `.ttf`/`.otf` descargado,
   para imprimirlo o grabarlo en otra pieza con una resta.
+- **SVG extruido**: un logo o ícono vectorial se convierte en un sólido (rellenos y trazos).
 - **Interfaz en español o inglés**, según el idioma del sistema o elegida en el menú ☰.
 - **Diagnóstico y reparación de mallas**: indica si la malla es cerrada (condición
   necesaria para cortes y booleanas) o tiene normales invertidas. *Reparar malla*

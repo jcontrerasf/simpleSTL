@@ -1,9 +1,12 @@
-//! Primitivas paramétricas (cubo, esfera, cilindro, cono, tubo, caja redondeada, texto). El objeto guarda sus parámetros para
+//! Primitivas paramétricas (cubo, esfera, cilindro, cono, tubo, caja redondeada, texto, SVG). El objeto guarda sus parámetros para
 //! poder cambiarle el tamaño regenerando la malla.
+
+use std::sync::Arc;
 
 use crate::csg;
 use crate::i18n::tr;
 use crate::mesh::MeshData;
+use crate::svg::Shape;
 use crate::text::{self, Align, FontSpec};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -19,6 +22,8 @@ pub enum Primitive {
     RoundedBox { size: [f32; 3], radius: f32, segments: u32 },
     /// Texto extruido en Z. `height` es la altura de las mayúsculas; `depth`, el espesor.
     Text { text: String, font: FontSpec, height: f32, depth: f32, align: Align },
+    /// Dibujo SVG extruido en Z, escalado a `width` de ancho (el alto sigue la proporción).
+    Svg { shape: Arc<Shape>, width: f32, depth: f32 },
 }
 
 pub const MIN_SIZE: f32 = 0.01;
@@ -54,6 +59,7 @@ impl Primitive {
             Primitive::Tube { .. } => tr("Tubo", "Tube"),
             Primitive::RoundedBox { .. } => tr("Caja redondeada", "Rounded box"),
             Primitive::Text { .. } => tr("Texto", "Text"),
+            Primitive::Svg { .. } => "SVG",
         }
     }
 
@@ -98,6 +104,7 @@ impl Primitive {
             Primitive::Text { text, font, height, depth, align } if round_base => {
                 Primitive::Text { text, font, height: height * sx, depth: depth * sz, align }
             }
+            Primitive::Svg { shape, width, depth } if round_base => Primitive::Svg { shape, width: width * sx, depth: depth * sz },
             _ => return None,
         };
         Some(scaled.normalized())
@@ -117,6 +124,7 @@ impl Primitive {
             }
             Primitive::RoundedBox { size: [x, y, z], radius, segments } => csg::rounded_box(x, y, z, radius, segments),
             Primitive::Text { ref text, ref font, height, depth, align } => text::mesh(text, font, height, depth, align),
+            Primitive::Svg { ref shape, width, depth } => shape.mesh(width, depth),
         }
     }
 }

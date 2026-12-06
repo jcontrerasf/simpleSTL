@@ -1,5 +1,14 @@
 # Cambios
 
+## [Sin publicar]
+
+### Nuevo
+
+- **SVG extruido:** *Primitivas* → *Importar SVG…* (o *Abrir* con un `.svg`) convierte
+  un dibujo vectorial en un sólido: se unen los rellenos (respetando `nonzero` y
+  `evenodd`) y los trazos con su grosor, y el texto del SVG se pasa a curvas. Se editan el
+  ancho o el alto (manteniendo la proporción) y la profundidad.
+
 ## [0.4.0] - 2026-12-02
 
 ### Nuevo

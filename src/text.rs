@@ -10,11 +10,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use ttf_parser::{Face, GlyphId, OutlineBuilder};
+use ttf_parser::{Face, GlyphId};
 
 use crate::csg;
 use crate::i18n::tr;
 use crate::mesh::MeshData;
+use crate::outline::Flattener;
 
 /// Una cara de una fuente: familia y estilo para mostrar, y dónde están sus datos.
 #[derive(Clone, Debug, PartialEq)]
@@ -49,9 +50,6 @@ const BUNDLED_FAMILY: &str = "Inter";
 
 /// Familias que se prueban, en orden, para el texto nuevo.
 const PREFERRED: [&str; 7] = ["DejaVu Sans", "Noto Sans", "Liberation Sans", "Arial", "Segoe UI", "Helvetica", "Cantarell"];
-
-/// Tolerancia al aplanar las curvas de los glifos, en mm.
-const TOLERANCE: f64 = 0.01;
 
 struct Fonts {
     db: fontdb::Database,
@@ -155,6 +153,11 @@ pub fn default_font() -> FontSpec {
         .unwrap_or_else(|| bundled(0))
 }
 
+/// Copia de la base de fuentes (las del sistema y las cargadas), para el texto de un SVG.
+pub fn database() -> Arc<fontdb::Database> {
+    Arc::new(fonts().db.clone())
+}
+
 /// Agrega un archivo .ttf/.otf/.ttc a las fuentes disponibles y devuelve sus caras.
 pub fn load_file(path: &Path) -> Result<Vec<FontSpec>, String> {
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
@@ -210,86 +213,6 @@ fn font_data(font: &FontSpec) -> Result<FontData, String> {
     Ok(FontData::File(data))
 }
 
-/// Aplana el contorno de un glifo en polígonos, ya en mm y en su lugar del texto.
-struct Flattener {
-    scale: f64,
-    origin: [f64; 2],
-    current: Vec<[f64; 2]>,
-    polygons: Vec<Vec<[f64; 2]>>,
-}
-
-impl Flattener {
-    fn point(&self, x: f32, y: f32) -> [f64; 2] {
-        [self.origin[0] + x as f64 * self.scale, self.origin[1] + y as f64 * self.scale]
-    }
-
-    fn last(&self) -> [f64; 2] {
-        *self.current.last().unwrap_or(&self.origin)
-    }
-
-    /// Segmentos para que la cuerda se aparte de la curva menos que `TOLERANCE`, a partir
-    /// de la segunda diferencia de los puntos de control.
-    fn steps(deviation: f64) -> usize {
-        ((deviation / TOLERANCE).sqrt().ceil() as usize).clamp(1, 64)
-    }
-
-    fn finish(&mut self) {
-        let mut contour = std::mem::take(&mut self.current);
-        if contour.len() > 1 && contour.first() == contour.last() {
-            contour.pop();
-        }
-        if contour.len() >= 3 {
-            self.polygons.push(contour);
-        }
-    }
-}
-
-fn dist(a: [f64; 2]) -> f64 {
-    a[0].hypot(a[1])
-}
-
-impl OutlineBuilder for Flattener {
-    fn move_to(&mut self, x: f32, y: f32) {
-        self.finish();
-        let p = self.point(x, y);
-        self.current.push(p);
-    }
-
-    fn line_to(&mut self, x: f32, y: f32) {
-        let p = self.point(x, y);
-        self.current.push(p);
-    }
-
-    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        let (p0, p1, p2) = (self.last(), self.point(x1, y1), self.point(x, y));
-        let deviation = dist([p0[0] - 2.0 * p1[0] + p2[0], p0[1] - 2.0 * p1[1] + p2[1]]) / 4.0;
-        let n = Self::steps(deviation);
-        for k in 1..=n {
-            let t = k as f64 / n as f64;
-            let u = 1.0 - t;
-            let q = [0, 1].map(|i| u * u * p0[i] + 2.0 * u * t * p1[i] + t * t * p2[i]);
-            self.current.push(q);
-        }
-    }
-
-    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        let (p0, p1, p2, p3) = (self.last(), self.point(x1, y1), self.point(x2, y2), self.point(x, y));
-        let d1 = dist([p0[0] - 2.0 * p1[0] + p2[0], p0[1] - 2.0 * p1[1] + p2[1]]);
-        let d2 = dist([p1[0] - 2.0 * p2[0] + p3[0], p1[1] - 2.0 * p2[1] + p3[1]]);
-        let n = Self::steps(0.75 * d1.max(d2));
-        for k in 1..=n {
-            let t = k as f64 / n as f64;
-            let u = 1.0 - t;
-            let q = [0, 1].map(|i| u * u * u * p0[i] + 3.0 * u * u * t * p1[i] + 3.0 * u * t * t * p2[i] + t * t * t * p3[i]);
-            self.current.push(q);
-        }
-    }
-
-    fn close(&mut self) {
-        self.finish();
-    }
-}
-
 fn kerning(face: &Face, left: GlyphId, right: GlyphId) -> i16 {
     let Some(kern) = face.tables().kern else { return 0 };
     kern.subtables
@@ -316,7 +239,7 @@ pub fn outlines(text: &str, font: &FontSpec, height: f32, align: Align) -> Resul
     let scale = height as f64 / cap as f64;
     let line_height = (face.ascender() as f64 - face.descender() as f64 + face.line_gap() as f64) * scale;
 
-    let mut flattener = Flattener { scale, origin: [0.0, 0.0], current: Vec::new(), polygons: Vec::new() };
+    let mut flattener = Flattener::new(scale);
     for (row, line) in text.lines().enumerate() {
         let glyphs: Vec<GlyphId> = line.chars().filter(|c| !c.is_control()).map(glyph).collect();
         let mut pen = Vec::with_capacity(glyphs.len());

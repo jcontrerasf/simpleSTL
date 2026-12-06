@@ -3,7 +3,7 @@
 ## La ventana
 
 - **Barra superior**, de izquierda a derecha:
-  - *Abrir STL…* y *Primitivas*;
+  - *Abrir STL…* (también acepta `.svg`, que se extruye) y *Primitivas*;
   - *Deshacer* y *Rehacer*;
   - las herramientas (ver [Herramientas](#herramientas));
   - *Encuadrar*;
@@ -118,7 +118,7 @@ Para probarlo está `samples/cubo_roto.stl`.
 
 ## Primitivas
 
-**Primitivas** → *Cubo*, *Esfera*, *Cilindro*, *Cono*, *Tubo*, *Caja redondeada* o *Texto*. La
+**Primitivas** → *Cubo*, *Esfera*, *Cilindro*, *Cono*, *Tubo*, *Caja redondeada*, *Texto* o *Importar SVG…*. La
 pieza aparece apoyada en la base, a la derecha de lo que ya hay en la escena.
 
 Al seleccionar una primitiva aparece la sección **Dimensiones**:
@@ -160,6 +160,26 @@ Cada carácter se dibuja con su glifo y el kerning básico de la fuente: funcion
 el alfabeto latino (con tildes y ñ), el griego y el cirílico, pero no arma ligaduras ni
 escrituras como el árabe. Al escalar con la misma proporción en X e Y, la escala pasa a
 la altura de letra y la profundidad.
+
+### SVG extruido
+
+**Primitivas** → *Importar SVG…* (o *Abrir STL…* eligiendo un `.svg`) convierte un dibujo
+vectorial en un sólido extruido; se pueden elegir varios archivos a la vez. El objeto
+toma el nombre del archivo. Se usa todo lo que el dibujo pinta:
+
+- los **rellenos**, con su regla (`nonzero` o `evenodd`, la que decide qué es agujero);
+- los **trazos**, como una franja de su grosor, con sus uniones y extremos;
+- el **texto**, pasado a curvas con las fuentes del sistema.
+
+Todo se une en una sola silueta: los colores no cuentan, así que una figura blanca
+dibujada encima de otra no la agujerea (en ese caso conviene restar las piezas con una
+booleana, o editar el SVG). Las imágenes incrustadas, los degradados y las máscaras se
+ignoran.
+
+Se importa a su tamaño real según las unidades del archivo (`mm`, `cm`, `in` o px a
+96 por pulgada); si eso da menos de 10 mm o más de 300 mm (un ícono de 24 px mide
+6 mm), se lleva a 50 mm. Su sección **SVG** tiene el **Ancho (X)** y el **Alto (Y)**, que
+mantienen la proporción del dibujo (cambiar uno cambia el otro), y la **Profundidad**.
 
 Al cambiar un valor, la base de la pieza se queda a la misma altura. Después de un
 corte o una booleana, el resultado ya no es una primitiva y sus dimensiones no se

@@ -158,6 +158,20 @@ pub fn extrude_polygons(polygons: &[Vec<[f64; 2]>], depth: f32) -> Option<MeshDa
     from_manifold(&solid.translate(-center[0], -center[1], -center[2]))
 }
 
+/// Unión de varias regiones planas, cada una con sus contornos y su regla de relleno
+/// (`even_odd`: par-impar; si no, distinto de cero). Devuelve contornos que encierran lo
+/// mismo con la regla "distinto de cero", listos para `extrude_polygons`.
+pub fn union_regions(regions: &[(Vec<Vec<[f64; 2]>>, bool)]) -> Vec<Vec<[f64; 2]>> {
+    let sections: Vec<CrossSection> = regions
+        .iter()
+        .map(|(polygons, even_odd)| {
+            let rule = if *even_odd { FillRule::EvenOdd } else { FillRule::NonZero };
+            CrossSection::from_polygons_with_fill_rule(polygons, rule)
+        })
+        .collect();
+    CrossSection::batch_union(&sections).to_polygons()
+}
+
 /// Envolvente convexa de un conjunto de puntos.
 pub fn convex_hull(points: &[[f32; 3]]) -> Option<MeshData> {
     let points: Vec<[f64; 3]> = points.iter().map(|p| p.map(|c| c as f64)).collect();
