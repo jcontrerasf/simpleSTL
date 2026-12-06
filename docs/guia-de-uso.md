@@ -64,6 +64,9 @@ orbita la cámara. Se sigue la convención de FreeCAD: "Frente" mira hacia +Y.
 Cada fila de la lista tiene:
 
 - **Ojo**: muestra u oculta el objeto. Tachado significa oculto.
+- **Gota**: lo vuelve translúcido (35 %) para ver lo que tiene adentro o detrás; otro
+  clic lo deja opaco. El valor exacto se elige con **Opacidad** en el panel del objeto
+  (de 10 % a 100 %), que se aplica a todos los seleccionados.
 - **Color**: clic para cambiarlo.
 - **Nombre**: un clic lo selecciona y un doble clic lo renombra. Enter o hacer clic
   afuera confirma y Esc cancela. **Ctrl+clic** o **Shift+clic** lo agrega a la
@@ -276,6 +279,9 @@ Las booleanas combinan **dos o más objetos de una pasada**:
    - **Restar**: la base menos todos los demás (p. ej. un texto grabado en una placa);
    - **Intersecar**: solo el volumen común a todos.
 
+   Para ver cómo queda un objeto dentro de otro antes de operar, vuelve translúcido el
+   de afuera con la gota de la lista o con **Opacidad**.
+
 El resultado queda seleccionado, con el color de la base, y los originales quedan
 ocultos (el ojo los vuelve a mostrar). Si alguna malla no es cerrada, los botones se
 desactivan y se indica cuál reparar. Esc con varios objetos seleccionados deja solo la
@@ -339,7 +345,7 @@ ignoran.
 
 **Ctrl+Z** deshace y **Ctrl+Y** (o Ctrl+Shift+Z) rehace. Cubren todo cambio en la
 escena: abrir, primitivas, clonar, eliminar, booleanas, cortes, apoyar en cara,
-mover, rotar, dimensiones, reparar, renombrar, color y visibilidad. Un arrastre
+mover, rotar, dimensiones, reparar, renombrar, color, opacidad y visibilidad. Un arrastre
 completo, del manipulador o de un valor, cuenta como un solo paso. Se guardan los
 últimos 100. No afectan a la cámara ni a la herramienta activa.
 

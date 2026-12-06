@@ -68,6 +68,8 @@ struct SceneObject {
     model: Gm<Mesh, PhysicalMaterial>,
     color: [u8; 3],
     visible: bool,
+    /// 1 = opaco; menos deja ver lo que hay adentro o detrás (p. ej. antes de una booleana).
+    opacity: f32,
     /// Parámetros si es una primitiva; permiten cambiarle el tamaño.
     primitive: Option<Primitive>,
     /// Rasgos para el snap (esquinas, aristas, centros), en coordenadas locales. Se
@@ -104,6 +106,7 @@ impl SceneObject {
             model,
             color,
             visible: true,
+            opacity: 1.0,
             primitive: None,
             features: OnceCell::new(),
         };
@@ -137,7 +140,24 @@ impl SceneObject {
 
     fn set_color(&mut self, color: [u8; 3]) {
         self.color = color;
-        self.model.material.albedo = Srgba::new_opaque(color[0], color[1], color[2]);
+        let alpha = self.model.material.albedo.a;
+        self.model.material.albedo = Srgba::new(color[0], color[1], color[2], alpha);
+    }
+
+    /// Opacidad entre `MIN_OPACITY` y 1. Un objeto translúcido se dibuja después de los
+    /// opacos, sin escribir profundidad y solo con sus caras delanteras: así se ve lo que
+    /// tiene adentro sin el enredo de sus propias caras traseras.
+    fn set_opacity(&mut self, opacity: f32) {
+        self.opacity = opacity.clamp(MIN_OPACITY, 1.0);
+        let transparent = self.opacity < 1.0;
+        let material = &mut self.model.material;
+        material.albedo.a = (self.opacity * 255.0).round() as u8;
+        material.is_transparent = transparent;
+        material.render_states = if transparent {
+            RenderStates { write_mask: WriteMask::COLOR, blend: Blend::TRANSPARENCY, cull: Cull::Back, ..Default::default() }
+        } else {
+            RenderStates::default()
+        };
     }
 
     /// Aclara un poco los objetos seleccionados (sin cambiar su tono).
@@ -147,6 +167,11 @@ impl SceneObject {
 }
 
 const HIGHLIGHT: Srgba = Srgba::new_opaque(48, 48, 48);
+
+/// Opacidad mínima: más transparente el objeto casi no se ve.
+const MIN_OPACITY: f32 = 0.1;
+/// Opacidad del botón de la lista que transparenta un objeto.
+const SEE_THROUGH: f32 = 0.35;
 
 /// Índice de un objeto después de quitar el objeto `removed` de la lista: los posteriores
 /// se corren en uno; `None` si era el quitado.
@@ -321,6 +346,7 @@ struct ObjectState {
     pose: Pose,
     color: [u8; 3],
     visible: bool,
+    opacity: f32,
     primitive: Option<Primitive>,
 }
 
@@ -331,6 +357,7 @@ impl ObjectState {
             && self.pose == other.pose
             && self.color == other.color
             && self.visible == other.visible
+            && self.opacity == other.opacity
             && self.primitive == other.primitive
     }
 }
@@ -472,9 +499,10 @@ impl App {
         let mut pose = original.pose;
         pose.translation += offset;
         let name = copy_name(&original.name, self.objects.iter().map(|o| o.name.as_str()));
-        let (mesh, primitive) = (original.mesh.clone(), original.primitive.clone());
+        let (mesh, primitive, opacity) = (original.mesh.clone(), original.primitive.clone(), original.opacity);
         let mut copy = SceneObject::from_local(&self.context, name, mesh, pose, self.next_color());
         copy.primitive = primitive;
+        copy.set_opacity(opacity);
         self.objects.push(copy);
         self.objects.len() - 1
     }
@@ -1052,6 +1080,7 @@ impl App {
                 pose: o.pose,
                 color: o.color,
                 visible: o.visible,
+                opacity: o.opacity,
                 primitive: o.primitive.clone(),
             })
             .collect();
@@ -1071,6 +1100,7 @@ impl App {
             obj.name = s.name.clone();
             obj.set_color(s.color);
             obj.visible = s.visible;
+            obj.set_opacity(s.opacity);
             obj.primitive = s.primitive.clone();
             obj.set_pose(s.pose);
             objects.push(obj);
@@ -2091,6 +2121,15 @@ fn panel_contents(ui: &mut egui::Ui, app: &mut App, actions: &mut UiActions) {
     for (i, obj) in app.objects.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             eye_toggle(ui, &mut obj.visible);
+            let see_through = obj.opacity < 1.0;
+            let (icon, help) = if see_through {
+                (icons::TRANSLUCENT, tr("Volver a opaco", "Make opaque"))
+            } else {
+                (icons::OPAQUE, tr("Transparentar (ver lo que tiene adentro)", "Make see-through (show what is inside)"))
+            };
+            if theme::mini(ui, see_through, icon, help).clicked() {
+                obj.set_opacity(if see_through { 1.0 } else { SEE_THROUGH });
+            }
             let mut color = obj.color;
             if ui.color_edit_button_srgb(&mut color).changed() {
                 obj.set_color(color);
@@ -2159,6 +2198,7 @@ fn panel_contents(ui: &mut egui::Ui, app: &mut App, actions: &mut UiActions) {
         combine_section(ui, app, actions);
     }
 
+    let mut new_opacity = None;
     if let Some(obj) = app.selected.and_then(|i| app.objects.get(i)) {
         ui.separator();
         ui.label(theme::strong(&obj.name));
@@ -2203,6 +2243,14 @@ fn panel_contents(ui: &mut egui::Ui, app: &mut App, actions: &mut UiActions) {
                 ui.label(format!("{:.2}", volume.abs()));
                 ui.end_row();
             }
+            ui.label(tr("Opacidad", "Opacity"));
+            let mut percent = obj.opacity * 100.0;
+            let slider = egui::Slider::new(&mut percent, MIN_OPACITY * 100.0..=100.0).suffix(" %").max_decimals(0);
+            let hint = tr("Se aplica a todos los objetos seleccionados", "Applies to all selected objects");
+            if ui.add(slider).on_hover_text(hint).changed() {
+                new_opacity = Some(percent / 100.0);
+            }
+            ui.end_row();
         });
         if !closed || inverted {
             let button = theme::button(ui, true, icons::REPAIR, tr("Reparar malla", "Repair mesh")).on_hover_text(tr(
@@ -2221,6 +2269,11 @@ fn panel_contents(ui: &mut egui::Ui, app: &mut App, actions: &mut UiActions) {
             if load_font {
                 actions.load_font = Some(i);
             }
+        }
+    }
+    if let Some(opacity) = new_opacity {
+        for i in app.selection() {
+            app.objects[i].set_opacity(opacity);
         }
     }
     if app.array.is_some_and(|a| Some(a.object) == app.selected) {

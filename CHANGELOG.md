@@ -8,6 +8,9 @@
   un dibujo vectorial en un sólido: se unen los rellenos (respetando `nonzero` y
   `evenodd`) y los trazos con su grosor, y el texto del SVG se pasa a curvas. Se editan el
   ancho o el alto (manteniendo la proporción) y la profundidad.
+- **Opacidad:** la gota de cada fila de la lista vuelve translúcido un objeto, y
+  *Opacidad* en el panel elige el valor para todos los seleccionados. Sirve para ver
+  cómo quedan unos objetos dentro de otros antes de una booleana.
 
 ## [0.4.0] - 2026-12-02
 
