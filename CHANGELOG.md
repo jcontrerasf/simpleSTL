@@ -1,5 +1,24 @@
 # Cambios
 
+## [0.6.0] - 2026-12-08
+
+### Nuevo
+
+- **Proyectos editables (`.sstl`):** *Guardar proyecto* (Ctrl+S) guarda la escena
+  completa: cada objeto con su malla, posición, rotación, escala, color, opacidad y
+  visibilidad, los parámetros de las primitivas (el texto con su fuente, las medidas, el
+  SVG) para seguir editándolas, y las reglas. *Abrir* (Ctrl+O) acepta `.sstl` junto a STL
+  y SVG; abrir un proyecto se puede deshacer. *Guardar proyecto como…* (Ctrl+Shift+S) en
+  el menú ☰. La barra superior muestra el nombre del proyecto y un `•` si hay cambios sin
+  guardar.
+- **Reglas en partes iguales:** además de *Marcas cada* X mm, una regla se puede
+  *Dividir en* N partes iguales, que siguen al largo si cambia. Los dos juegos de marcas
+  pueden convivir y los objetos y el plano de corte se enganchan a ambos.
+
+### Corregido
+
+- La app se cerraba al dibujar una regla vista de punta o desde muy lejos.
+
 ## [0.5.0] - 2026-12-05
 
 ### Nuevo
