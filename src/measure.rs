@@ -235,7 +235,8 @@ pub fn draw_ruler(painter: &egui::Painter, project: Project, ruler: &Ruler, high
     let n = perpendicular(start, end);
     for k in (0..count).filter(|k| k % tick_every == 0) {
         let Some(p) = project(ruler.mark(k)) else { continue };
-        let size = if k % (tick_every * 5) == 0 { 10.0 } else { 5.0 };
+        // `saturating_mul`: si ninguna separación alcanza, `every` da `u32::MAX` (regla vista de punta).
+        let size = if k % tick_every.saturating_mul(5) == 0 { 10.0 } else { 5.0 };
         painter.line_segment([p, p + n * size], Stroke::new(1.5_f32, color));
         if k % label_every == 0 {
             painter.text(p + n * 18.0, egui::Align2::CENTER_CENTER, format_length(k as f32 * ruler.spacing), egui::FontId::proportional(11.0), color);
@@ -290,6 +291,17 @@ mod tests {
         assert_eq!((m.a, m.b), (Some(vec3(1.0, 0.0, 0.0)), Some(vec3(2.0, 0.0, 0.0))));
         m.click(vec3(3.0, 0.0, 0.0));
         assert_eq!((m.a, m.b), (Some(vec3(3.0, 0.0, 0.0)), None));
+    }
+
+    #[test]
+    fn ruler_seen_end_on_does_not_overflow() {
+        // Todas las marcas caen en el mismo píxel (p. ej. una regla en Z vista desde arriba).
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            let ruler = Ruler::between(vec3(0.0, 0.0, 0.0), vec3(0.0, 0.0, 50.0), Axis::Z, 10.0).unwrap();
+            draw_ruler(&painter, &|_| Some(Pos2::new(100.0, 100.0)), &ruler, &[]);
+        });
     }
 
     #[test]
