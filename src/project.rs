@@ -105,7 +105,11 @@ struct RulerEntry {
     axis: char,
     sign: f32,
     length: f32,
-    spacing: f32,
+    /// Marcas cada tantos mm (`null`: sin ellas).
+    spacing: Option<f32>,
+    /// Partes iguales en que se divide (`null`: sin división).
+    #[serde(default)]
+    divisions: Option<u32>,
 }
 
 impl From<&Ruler> for RulerEntry {
@@ -116,7 +120,7 @@ impl From<&Ruler> for RulerEntry {
             Axis::Z => 'z',
         };
         let o = r.origin;
-        Self { origin: [o.x, o.y, o.z], axis, sign: r.sign, length: r.length, spacing: r.spacing }
+        Self { origin: [o.x, o.y, o.z], axis, sign: r.sign, length: r.length, spacing: r.spacing, divisions: r.divisions }
     }
 }
 
@@ -135,7 +139,8 @@ impl RulerEntry {
             axis,
             sign: if self.sign < 0.0 { -1.0 } else { 1.0 },
             length: self.length,
-            spacing: if self.spacing.is_finite() { self.spacing.max(crate::measure::MIN_SPACING) } else { 10.0 },
+            spacing: self.spacing.filter(|s| s.is_finite()).map(|s| s.max(crate::measure::MIN_SPACING)),
+            divisions: self.divisions.map(|n| n.clamp(*crate::measure::DIVISIONS.start(), *crate::measure::DIVISIONS.end())),
         })
     }
 }
@@ -340,7 +345,7 @@ mod tests {
                 object("Texto 2", cube.clone(), Some(text.clone())),
                 object("logo", cube.clone(), Some(svg.clone())),
             ],
-            rulers: vec![Ruler { origin: vec3(1.0, 0.0, 0.0), axis: Axis::Y, sign: -1.0, length: 50.0, spacing: 5.0 }],
+            rulers: vec![Ruler { origin: vec3(1.0, 0.0, 0.0), axis: Axis::Y, sign: -1.0, length: 50.0, spacing: Some(5.0), divisions: Some(3) }],
             primitive_count: 2,
             selected: Some(2),
             also: vec![0, 99],
@@ -367,11 +372,19 @@ mod tests {
         assert!(Arc::ptr_eq(&loaded.objects[0].mesh, &loaded.objects[1].mesh));
         assert!(!Arc::ptr_eq(&loaded.objects[0].mesh, &loaded.objects[2].mesh));
         assert_eq!(loaded.rulers.len(), 1);
-        assert_eq!(loaded.rulers[0].axis, Axis::Y);
+        assert_eq!(loaded.rulers[0], project.rulers[0]);
         assert_eq!(loaded.primitive_count, 2);
         assert_eq!(loaded.selected, Some(2));
         assert_eq!(loaded.also, vec![0]);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn rulers_from_version_without_divisions_still_load() {
+        let entry: RulerEntry =
+            serde_json::from_str(r#"{"origin":[0,0,0],"axis":"x","sign":1,"length":20,"spacing":5}"#).unwrap();
+        let ruler = entry.to_ruler().unwrap();
+        assert_eq!((ruler.spacing, ruler.divisions), (Some(5.0), None));
     }
 
     #[test]

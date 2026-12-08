@@ -278,8 +278,11 @@ struct App {
     rulers: Vec<Ruler>,
     /// Primer punto de la regla que se está poniendo.
     ruler_start: Option<Vec3>,
-    /// Espaciado de las marcas de las reglas nuevas.
+    /// Marcas de las reglas nuevas: cada `ruler_spacing` y/o en `ruler_divisions` partes.
     ruler_spacing: f32,
+    ruler_marks: bool,
+    ruler_divisions: u32,
+    ruler_split: bool,
     /// Punto con snap bajo el cursor (con Medir o Regla activas).
     hover_snap: Option<Snap>,
     /// Pose del objeto al empezar el arrastre con Mover, y la pose "cruda" que entrega el
@@ -660,6 +663,14 @@ impl App {
     }
 
     /// Clic con Medir o Regla en un punto (ya con snap).
+    fn new_ruler_spacing(&self) -> Option<f32> {
+        self.ruler_marks.then_some(self.ruler_spacing)
+    }
+
+    fn new_ruler_divisions(&self) -> Option<u32> {
+        self.ruler_split.then_some(self.ruler_divisions)
+    }
+
     fn measure_click(&mut self, p: Vec3) {
         match self.tool {
             Some(Tool::Measure) => self.measurement.click(p),
@@ -667,7 +678,7 @@ impl App {
                 None => self.ruler_start = Some(p),
                 Some(start) => {
                     let axis = measure::axis_between(start, p, self.axis_lock);
-                    match Ruler::between(start, p, axis, self.ruler_spacing) {
+                    match Ruler::between(start, p, axis, self.new_ruler_spacing(), self.new_ruler_divisions()) {
                         Some(ruler) => self.rulers.push(ruler),
                         // Segundo clic sin separarse en el eje: se vuelve a empezar desde ahí.
                         None => self.ruler_start = Some(p),
@@ -1396,6 +1407,9 @@ fn main() {
         rulers: Vec::new(),
         ruler_start: None,
         ruler_spacing: 10.0,
+        ruler_marks: true,
+        ruler_divisions: 2,
+        ruler_split: false,
         hover_snap: None,
         drag_start: None,
         drag_raw: None,
@@ -1980,7 +1994,7 @@ fn draw_overlays(ctx: &egui::Context, camera: &Camera, view: egui::Rect, dpr: f3
         Some(Tool::Ruler) => {
             if let (Some(start), Some(end)) = (app.ruler_start, hover) {
                 let axis = measure::axis_between(start, end, app.axis_lock);
-                if let Some(preview) = Ruler::between(start, end, axis, app.ruler_spacing) {
+                if let Some(preview) = Ruler::between(start, end, axis, app.new_ruler_spacing(), app.new_ruler_divisions()) {
                     measure::draw_ruler(&painter, &project, &preview, &[]);
                 }
             }
@@ -2802,26 +2816,43 @@ fn ruler_section(ui: &mut egui::Ui, app: &mut App) {
         "Click where it starts, then where it extends to. Moving objects snap to its marks.",
     ));
     axis_selector(ui, &mut app.axis_lock);
-    ui.horizontal(|ui| {
-        ui.label(tr("Marcas cada", "Marks every"));
-        ui.add(egui::DragValue::new(&mut app.ruler_spacing).range(measure::MIN_SPACING..=f32::MAX).speed(0.1).max_decimals(2));
-    });
+    ui.label(tr("Reglas nuevas:", "New rulers:"));
+    ruler_marks_editor(ui, &mut app.ruler_marks, &mut app.ruler_spacing, &mut app.ruler_split, &mut app.ruler_divisions);
     let mut remove = None;
     for (k, ruler) in app.rulers.iter_mut().enumerate() {
+        ui.separator();
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(ruler.axis.name()).strong().color(ruler.axis.color()));
-            ui.add(egui::DragValue::new(&mut ruler.length).range(measure::MIN_SPACING..=f32::MAX).speed(0.1).max_decimals(2))
+            ui.add(egui::DragValue::new(&mut ruler.length).range(measure::MIN_SPACING..=f32::MAX).speed(0.1).max_decimals(2).suffix(" mm"))
                 .on_hover_text(tr("Largo", "Length"));
-            ui.label(tr("cada", "every"));
-            ui.add(egui::DragValue::new(&mut ruler.spacing).range(measure::MIN_SPACING..=f32::MAX).speed(0.1).max_decimals(2));
             if theme::mini(ui, true, icons::DELETE, tr("Quitar", "Remove")).clicked() {
                 remove = Some(k);
             }
         });
+        // Al desactivar un juego de marcas se recuerda su valor por si se vuelve a activar.
+        let (mut marks, mut spacing) = (ruler.spacing.is_some(), ruler.spacing.unwrap_or(app.ruler_spacing));
+        let (mut split, mut divisions) = (ruler.divisions.is_some(), ruler.divisions.unwrap_or(app.ruler_divisions));
+        ruler_marks_editor(ui, &mut marks, &mut spacing, &mut split, &mut divisions);
+        ruler.spacing = marks.then_some(spacing);
+        ruler.divisions = split.then_some(divisions);
     }
     if let Some(k) = remove {
         app.rulers.remove(k);
     }
+}
+
+/// Los dos juegos de marcas de una regla, que pueden convivir: cada tantos mm y en N
+/// partes iguales.
+fn ruler_marks_editor(ui: &mut egui::Ui, marks: &mut bool, spacing: &mut f32, split: &mut bool, divisions: &mut u32) {
+    ui.horizontal(|ui| {
+        ui.checkbox(marks, tr("Marcas cada", "Marks every"));
+        ui.add_enabled(*marks, egui::DragValue::new(spacing).range(measure::MIN_SPACING..=f32::MAX).speed(0.1).max_decimals(2).suffix(" mm"));
+    });
+    ui.horizontal(|ui| {
+        ui.checkbox(split, tr("Dividir en", "Divide into"));
+        ui.add_enabled(*split, egui::DragValue::new(divisions).range(measure::DIVISIONS).speed(0.1));
+        ui.label(tr("partes iguales", "equal parts"));
+    });
 }
 
 fn cut_section(ui: &mut egui::Ui, app: &mut App, actions: &mut UiActions, i: usize) {
