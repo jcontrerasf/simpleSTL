@@ -14,6 +14,7 @@ mod mesh;
 mod outline;
 mod place_on_face;
 mod primitives;
+mod project;
 mod repair;
 mod section;
 mod snap;
@@ -42,6 +43,7 @@ use measure::{Axis, Measurement, Ruler};
 use mesh::{MeshData, Topology};
 use place_on_face::{Facet, Facets};
 use primitives::Primitive;
+use project::Project;
 use section::Polyline;
 use snap::{Features, Snap};
 use theme::pal;
@@ -226,6 +228,8 @@ enum FileAction {
     /// Fuente para el texto con este índice.
     LoadFont(usize),
     ImportSvg,
+    /// Guardar el proyecto (los datos y el estado de la escena al pedirlo).
+    SaveProject(Project, SceneState),
 }
 
 /// Secciones listas para escribir: contornos en los ejes del plano y su caja común.
@@ -294,6 +298,10 @@ struct App {
     section_step: f32,
     /// Contorno del plano de corte sobre el objeto, para la vista previa.
     section_preview: Option<SectionPreview>,
+    /// Archivo del proyecto abierto o guardado por última vez.
+    project_path: Option<PathBuf>,
+    /// Escena al guardar o abrir el proyecto, para saber si hay cambios sin guardar.
+    saved: SceneState,
 }
 
 /// Contorno de la sección en el plano de corte, recalculado solo si cambia el plano, el
@@ -585,6 +593,9 @@ impl App {
     fn load(&mut self, path: &Path) {
         if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
             return self.import_svg(path);
+        }
+        if is_project(path) {
+            return self.open_project(path);
         }
         match MeshData::load_stl(path) {
             Ok(mesh) => {
@@ -1115,6 +1126,84 @@ impl App {
         self.committed = state;
     }
 
+    /// La escena actual para guardarla como proyecto.
+    fn to_project(&self) -> Project {
+        let state = self.snapshot();
+        let objects = state
+            .objects
+            .into_iter()
+            .map(|o| project::ObjectData {
+                name: o.name,
+                mesh: o.mesh,
+                pose: o.pose,
+                color: o.color,
+                visible: o.visible,
+                opacity: o.opacity,
+                primitive: o.primitive,
+            })
+            .collect();
+        Project {
+            objects,
+            rulers: self.rulers.clone(),
+            primitive_count: self.primitive_count,
+            selected: state.selected,
+            also: state.also,
+        }
+    }
+
+    /// Reemplaza la escena por la del proyecto. Se puede deshacer: la escena anterior queda
+    /// en el historial.
+    fn open_project(&mut self, path: &Path) {
+        let project = match project::load(path) {
+            Ok(project) => project,
+            Err(e) => {
+                self.status = format!("{} {}: {e}", tr("Error en", "Error in"), path.display());
+                return;
+            }
+        };
+        self.commit_changes();
+        self.history.record(self.committed.clone());
+        let objects = project
+            .objects
+            .into_iter()
+            .map(|o| ObjectState {
+                name: o.name,
+                mesh: o.mesh,
+                pose: o.pose,
+                color: o.color,
+                visible: o.visible,
+                opacity: o.opacity,
+                primitive: o.primitive,
+            })
+            .collect();
+        self.tool = None;
+        self.previews.clear();
+        self.measurement = Measurement::default();
+        self.ruler_start = None;
+        self.restore(SceneState { objects, selected: project.selected, also: project.also });
+        self.rulers = project.rulers;
+        self.primitive_count = project.primitive_count;
+        self.saved = self.committed.clone();
+        self.project_path = Some(path.to_path_buf());
+        self.status = format!("{} {}", tr("Proyecto abierto:", "Project opened:"), path.display());
+    }
+
+    fn save_project(&mut self, path: &Path, project: &Project, state: SceneState) {
+        match project::save(path, project) {
+            Ok(()) => {
+                self.saved = state;
+                self.project_path = Some(path.to_path_buf());
+                self.status = format!("{} {}", tr("Proyecto guardado:", "Project saved:"), path.display());
+            }
+            Err(e) => self.status = format!("{}: {e}", tr("Error al guardar", "Save failed")),
+        }
+    }
+
+    /// Hay cambios en los objetos desde que se guardó o abrió el proyecto.
+    fn unsaved(&self) -> bool {
+        !self.committed.same_scene(&self.saved)
+    }
+
     fn undo(&mut self) {
         match self.history.undo(self.snapshot()) {
             Some(previous) => {
@@ -1232,6 +1321,13 @@ struct UiActions {
     repair: Option<usize>,
     scale: Option<(usize, Vec3)>,
     create_array: bool,
+    save_project: bool,
+    /// Guardar el proyecto eligiendo siempre el archivo.
+    save_project_as: bool,
+}
+
+fn is_project(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case(project::EXTENSION))
 }
 
 fn main() {
@@ -1309,12 +1405,18 @@ fn main() {
         section_multi: false,
         section_step: 3.0,
         section_preview: None,
+        project_path: None,
+        saved: SceneState { objects: Vec::new(), selected: None, also: Vec::new() },
     };
-    for arg in std::env::args_os().skip(1) {
-        app.load(&PathBuf::from(arg));
+    for arg in open_order(std::env::args_os().skip(1).map(PathBuf::from).collect()) {
+        app.load(&arg);
     }
     // Los archivos abiertos al iniciar son el punto de partida, no un paso para deshacer.
     app.committed = app.snapshot();
+    app.history = History::new(100);
+    if app.project_path.is_some() {
+        app.saved = app.committed.clone();
+    }
     let mut needs_fit = !app.objects.is_empty();
     // egui necesita un par de cuadros extra para asentar su layout tras cada evento.
     let mut extra_frames: u32 = 3;
@@ -1418,6 +1520,9 @@ fn main() {
                 (Key::Z, true) if modifiers.shift => app.redo(),
                 (Key::Z, true) => app.undo(),
                 (Key::Y, true) => app.redo(),
+                (Key::S, true) if modifiers.shift => actions.save_project_as = true,
+                (Key::S, true) => actions.save_project = true,
+                (Key::O, true) => actions.open = true,
                 (Key::D, true) if has_selection => actions.clone = app.selected,
                 (Key::O, false) => control.set_orthographic(&mut camera, !control.is_orthographic()),
                 (Key::A, true) => app.select_all(),
@@ -1519,8 +1624,9 @@ fn main() {
         if actions.open {
             dialogs.open(FileAction::Open, || {
                 rfd::FileDialog::new()
-                    .set_title(tr("Abrir STL o SVG", "Open STL or SVG"))
-                    .add_filter(tr("STL o SVG", "STL or SVG"), &["stl", "STL", "svg", "SVG"])
+                    .set_title(tr("Abrir proyecto, STL o SVG", "Open project, STL or SVG"))
+                    .add_filter(tr("Proyecto, STL o SVG", "Project, STL or SVG"), &["sstl", "SSTL", "stl", "STL", "svg", "SVG"])
+                    .add_filter(tr("Proyecto simpleSTL", "simpleSTL project"), &["sstl", "SSTL"])
                     .add_filter("STL", &["stl", "STL"])
                     .add_filter(tr("SVG (se extruye)", "SVG (extruded)"), &["svg", "SVG"])
                     .pick_files()
@@ -1543,6 +1649,29 @@ fn main() {
                     .into_iter()
                     .collect()
             });
+        }
+        if (actions.save_project || actions.save_project_as) && !dialogs.is_open() {
+            app.commit_changes();
+            let (project, state) = (app.to_project(), app.committed.clone());
+            match app.project_path.clone().filter(|_| !actions.save_project_as) {
+                Some(path) => app.save_project(&path, &project, state),
+                None => {
+                    let default_name = app
+                        .project_path
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .map_or(format!("{}.sstl", tr("proyecto", "project")), |n| n.to_string_lossy().into_owned());
+                    dialogs.open(FileAction::SaveProject(project, state), move || {
+                        rfd::FileDialog::new()
+                            .set_title(tr("Guardar proyecto", "Save project"))
+                            .add_filter(tr("Proyecto simpleSTL", "simpleSTL project"), &["sstl"])
+                            .set_file_name(default_name)
+                            .save_file()
+                            .into_iter()
+                            .collect()
+                    });
+                }
+            }
         }
         if let Some(primitive) = actions.add_primitive {
             app.add_primitive(primitive);
@@ -1608,10 +1737,19 @@ fn main() {
             match action {
                 FileAction::Open => {
                     let before = app.objects.len();
-                    for path in &paths {
+                    let opens_project = paths.iter().any(|p| is_project(p));
+                    for path in &open_order(paths) {
                         app.load(path);
                     }
-                    needs_fit |= before == 0 && !app.objects.is_empty();
+                    needs_fit |= (before == 0 || opens_project) && !app.objects.is_empty();
+                }
+                FileAction::SaveProject(project, state) => {
+                    if let Some(mut path) = paths.into_iter().next() {
+                        if !is_project(&path) {
+                            path.as_mut_os_string().push(".sstl");
+                        }
+                        app.save_project(&path, &project, state);
+                    }
                 }
                 FileAction::ExportStl(mesh) => {
                     if let Some(path) = paths.into_iter().next() {
@@ -1739,6 +1877,13 @@ fn icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
 
 /// Separa el sufijo de copia " (N)" de un nombre: ("pieza", Some(2)) para "pieza (2)".
 /// Es igual en todos los idiomas, para que la numeración no dependa del idioma activo.
+/// Orden para abrir varios archivos: los proyectos primero (cada uno reemplaza la escena),
+/// así los STL y SVG elegidos junto con uno se le agregan en vez de perderse.
+fn open_order(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    paths.sort_by_key(|p| !is_project(p));
+    paths
+}
+
 fn split_copy_suffix(name: &str) -> (&str, Option<u32>) {
     if let Some((base, rest)) = name.rsplit_once(" (") {
         if let Some(Ok(n)) = rest.strip_suffix(')').map(str::parse::<u32>) {
@@ -1868,7 +2013,7 @@ fn top_bar(ui: &mut egui::Ui, app: &mut App, logo: Option<&egui::TextureHandle>,
     // que quepan todas las herramientas.
     let narrow = ui.available_width() < 1000.0;
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.menu_button(theme::icon(icons::MENU, false), main_menu);
+        ui.menu_button(theme::icon(icons::MENU, false), |ui| main_menu(ui, actions));
         let label = if narrow { "" } else { tr("Exportar STL…", "Export STL…") };
         let export = theme::primary_button(ui, app.selected.is_some(), icons::EXPORT, label)
             .on_hover_text(tr("Exportar STL… (el objeto seleccionado)", "Export STL… (the selected object)"))
@@ -1884,9 +2029,17 @@ fn top_bar(ui: &mut egui::Ui, app: &mut App, logo: Option<&egui::TextureHandle>,
             }
             if !narrow {
                 ui.label(theme::strong("simpleSTL"));
+                if let Some(name) = app.project_path.as_ref().and_then(|p| p.file_stem()) {
+                    let marker = if app.unsaved() { " •" } else { "" };
+                    ui.label(format!("{}{marker}", name.to_string_lossy()))
+                        .on_hover_text(app.project_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default());
+                }
             }
             ui.separator();
-            actions.open = theme::icon_button(ui, icons::OPEN, tr("Abrir STL…", "Open STL…")).clicked();
+            let open = format!("{} (Ctrl+O)", tr("Abrir proyecto, STL o SVG…", "Open project, STL or SVG…"));
+            actions.open |= theme::icon_button(ui, icons::OPEN, &open).clicked();
+            let save = format!("{} (Ctrl+S)", tr("Guardar proyecto", "Save project"));
+            actions.save_project |= theme::icon_button_if(ui, !app.objects.is_empty() || app.project_path.is_some(), icons::SAVE, &save).clicked();
             ui.menu_button(theme::icon(icons::PRIMITIVES, false), |ui| {
                 for primitive in Primitive::DEFAULTS {
                     if ui.button(format!("{}  {}", primitive_icon(&primitive), primitive.label())).clicked() {
@@ -1923,7 +2076,20 @@ fn top_bar(ui: &mut egui::Ui, app: &mut App, logo: Option<&egui::TextureHandle>,
 }
 
 /// Menú ☰ de la barra superior.
-fn main_menu(ui: &mut egui::Ui) {
+fn main_menu(ui: &mut egui::Ui, actions: &mut UiActions) {
+    if ui.button(format!("{}  {}  (Ctrl+O)", icons::OPEN, tr("Abrir…", "Open…"))).clicked() {
+        actions.open = true;
+        ui.close();
+    }
+    if ui.button(format!("{}  {}  (Ctrl+S)", icons::SAVE, tr("Guardar proyecto", "Save project"))).clicked() {
+        actions.save_project = true;
+        ui.close();
+    }
+    if ui.button(format!("{}  {}  (Ctrl+Shift+S)", icons::SAVE, tr("Guardar proyecto como…", "Save project as…"))).clicked() {
+        actions.save_project_as = true;
+        ui.close();
+    }
+    ui.separator();
     ui.menu_button(format!("{}  {}", icons::LANGUAGE, tr("Idioma", "Language")), |ui| {
         // El cambio se ve en el siguiente cuadro.
         for lang in Lang::ALL {

@@ -10,6 +10,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
 use usvg::tiny_skia_path::{self, PathSegment, Transform};
 use usvg::{Group, Node};
 
@@ -23,7 +24,7 @@ use ttf_parser::OutlineBuilder;
 const MM_PER_PX: f32 = 25.4 / 96.0;
 
 /// Silueta de un SVG en mm, con Y hacia arriba, ya unida en una región.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Shape {
     /// Nombre del archivo, sin la extensión.
     pub name: String,

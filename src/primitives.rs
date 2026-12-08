@@ -3,13 +3,15 @@
 
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 use crate::csg;
 use crate::i18n::tr;
 use crate::mesh::MeshData;
 use crate::svg::Shape;
 use crate::text::{self, Align, FontSpec};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Primitive {
     Box { size: [f32; 3] },
     Sphere { radius: f32, segments: u32 },

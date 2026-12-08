@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+use serde::{Deserialize, Serialize};
 use ttf_parser::{Face, GlyphId};
 
 use crate::csg;
@@ -18,7 +19,7 @@ use crate::mesh::MeshData;
 use crate::outline::Flattener;
 
 /// Una cara de una fuente: familia y estilo para mostrar, y dónde están sus datos.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FontSpec {
     pub family: String,
     pub style: String,
@@ -29,7 +30,7 @@ pub struct FontSpec {
     pub index: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Align {
     Left,
     Center,

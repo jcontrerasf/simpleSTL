@@ -7,6 +7,7 @@
 
 // Archivo y edición.
 pub const OPEN: &str = "\u{E256}"; // folder-open
+pub const SAVE: &str = "\u{E248}"; // floppy-disk
 pub const EXPORT: &str = "\u{EAF0}"; // export
 pub const UNDO: &str = "\u{E08A}"; // arrow-u-up-left
 pub const REDO: &str = "\u{E08C}"; // arrow-u-up-right
@@ -58,3 +59,15 @@ pub const SECTION: &str = "\u{ED08}"; // file-svg
 // Vista.
 pub const PERSPECTIVE: &str = "\u{EBE6}"; // perspective
 pub const ORTHOGRAPHIC: &str = "\u{E1DA}"; // cube
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn file_icons_exist_in_the_font() {
+        let face = ttf_parser::Face::parse(include_bytes!("../assets/fonts/Phosphor.ttf"), 0).unwrap();
+        for icon in [super::OPEN, super::SAVE, super::EXPORT] {
+            let c = icon.chars().next().unwrap();
+            assert!(face.glyph_index(c).is_some(), "falta U+{:X}", c as u32);
+        }
+    }
+}
